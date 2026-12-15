@@ -254,7 +254,7 @@ public:
 
 } // namespace
 
-extern "C" HRESULT STDAPICALLTYPE DllGetClassObject(REFCLSID clsid, REFIID riid, LPVOID* object) noexcept
+extern "C" HRESULT STDAPICALLTYPE DllGetClassObject(REFCLSID clsid, REFIID riid, LPVOID* object)
 {
     if (!object)
         return E_POINTER;
@@ -271,7 +271,7 @@ extern "C" HRESULT STDAPICALLTYPE DllGetClassObject(REFCLSID clsid, REFIID riid,
     }
 }
 
-extern "C" HRESULT STDAPICALLTYPE DllCanUnloadNow() noexcept
+extern "C" HRESULT STDAPICALLTYPE DllCanUnloadNow()
 {
     return get_module_lock() ? S_FALSE : S_OK;
 }
