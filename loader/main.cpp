@@ -362,8 +362,13 @@ struct GuiState
     HINSTANCE instance = nullptr;
     HWND hwndOwnerPlaceholder = nullptr;
     HFONT font = nullptr;
+    HWND lblImage = nullptr;
+    HWND lblOverlay = nullptr;
+    HWND lblTile = nullptr;
+    HWND lblGroup = nullptr;
     HWND editImage = nullptr;
     HWND btnBrowse = nullptr;
+    HWND btnLang = nullptr;
     HWND sliderOverlay = nullptr;
     HWND sliderTile = nullptr;
     HWND sliderGroup = nullptr;
@@ -372,10 +377,33 @@ struct GuiState
     HWND valGroup = nullptr;
     HWND btnApply = nullptr;
     HWND status = nullptr;
+    bool chinese = false;
     std::wstring dllPath;
 };
 
 GuiState g_ui;
+
+const wchar_t* Tr(const wchar_t* en, const wchar_t* zh)
+{
+    return g_ui.chinese ? zh : en;
+}
+
+void ApplyLanguage(HWND hwnd)
+{
+    SetWindowTextW(hwnd, Tr(L"StartGlass - Start Screen Background & Opacity", L"StartGlass — 开始屏幕背景与透明度"));
+    SetWindowTextW(g_ui.lblImage, Tr(L"Background image:", L"背景图片："));
+    SetWindowTextW(g_ui.lblOverlay, Tr(L"Overlay between background and icons (0 = none, 100 = solid gray):",
+        L"背景与图标之间的遮罩浓度（0 = 无遮罩，100 = 纯灰）："));
+    SetWindowTextW(g_ui.lblTile, Tr(L"Tile background opacity (0 = fully transparent, 100 = default):",
+        L"磁贴背景不透明度（0 = 完全透明，100 = 原样）："));
+    SetWindowTextW(g_ui.lblGroup, Tr(L"Group/folder plate opacity (0 = fully transparent, 100 = default):",
+        L"分组/文件夹底板不透明度（0 = 完全透明，100 = 原样）："));
+    SetWindowTextW(g_ui.btnBrowse, Tr(L"Browse...", L"浏览..."));
+    SetWindowTextW(g_ui.btnApply, Tr(L"Apply && Inject", L"应用并注入"));
+    SetWindowTextW(g_ui.btnLang, Tr(L"中文", L"English"));
+    SetWindowTextW(g_ui.status, Tr(L"Tip: run this program again after each reboot; click \"Apply & Inject\" after changing values.",
+        L"提示：每次重启电脑后需要重新运行本程序；修改数值后需点“应用并注入”。"));
+}
 
 HWND MakeControl(DWORD exStyle, const wchar_t* className, const wchar_t* text, DWORD style, int x, int y, int w, int h, int id)
 {
@@ -401,7 +429,9 @@ void OnBrowse()
     ofn.hwndOwner = g_ui.hwndOwnerPlaceholder;
     ofn.lpstrFile = file;
     ofn.nMaxFile = MAX_PATH;
-    ofn.lpstrFilter = L"图片文件 (*.jpg;*.jpeg;*.png;*.bmp;*.gif)\0*.jpg;*.jpeg;*.png;*.bmp;*.gif\0所有文件 (*.*)\0*.*\0\0";
+    ofn.lpstrFilter = g_ui.chinese
+        ? L"图片文件 (*.jpg;*.jpeg;*.png;*.bmp;*.gif)\0*.jpg;*.jpeg;*.png;*.bmp;*.gif\0所有文件 (*.*)\0*.*\0\0"
+        : L"Image files (*.jpg;*.jpeg;*.png;*.bmp;*.gif)\0*.jpg;*.jpeg;*.png;*.bmp;*.gif\0All files (*.*)\0*.*\0\0";
     ofn.nFilterIndex = 1;
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
     if (GetOpenFileNameW(&ofn))
@@ -421,7 +451,7 @@ void OnApply()
 
     if (!imagePath.empty() && GetFileAttributesW(imagePath.c_str()) == INVALID_FILE_ATTRIBUTES)
     {
-        MessageBoxW(g_ui.hwndOwnerPlaceholder, L"找不到所选的背景图片，请检查路径。", L"StartGlass", MB_ICONWARNING);
+        MessageBoxW(g_ui.hwndOwnerPlaceholder, Tr(L"Background image not found. Please check the path.", L"找不到所选的背景图片，请检查路径。"), L"StartGlass", MB_ICONWARNING);
         return;
     }
 
@@ -434,18 +464,22 @@ void OnApply()
         !RegWriteDword(L"TileOpacity", static_cast<DWORD>(tile)) ||
         !RegWriteDword(L"GroupPlateOpacity", static_cast<DWORD>(group)))
     {
-        MessageBoxW(g_ui.hwndOwnerPlaceholder, L"写入注册表配置失败。", L"StartGlass", MB_ICONERROR);
+        MessageBoxW(g_ui.hwndOwnerPlaceholder, Tr(L"Failed to write settings to the registry.", L"写入注册表配置失败。"), L"StartGlass", MB_ICONERROR);
         return;
     }
 
-    SetWindowTextW(g_ui.status, L"正在应用并注入，请稍候...");
+    SetWindowTextW(g_ui.status, Tr(L"Applying and injecting, please wait...", L"正在应用并注入，请稍候..."));
     UpdateWindow(g_ui.status);
     EnableWindow(g_ui.btnApply, FALSE);
 
     std::wstring error;
     bool ok = ApplyEverything(error);
     EnableWindow(g_ui.btnApply, TRUE);
-    SetWindowTextW(g_ui.status, ok ? L"已应用并注入。请按 Win 键查看开始屏幕效果。" : (L"失败：" + error).c_str());
+    if (ok)
+        SetWindowTextW(g_ui.status, Tr(L"Applied and injected. Press the Win key to view the Start screen.",
+            L"已应用并注入。请按 Win 键查看开始屏幕效果。"));
+    else
+        SetWindowTextW(g_ui.status, (std::wstring(Tr(L"Failed: ", L"失败：")) + error).c_str());
 }
 
 LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
@@ -464,24 +498,27 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
         const DWORD buttonStyle = WS_TABSTOP | BS_PUSHBUTTON;
         const DWORD sliderStyle = WS_TABSTOP | TBS_HORZ | TBS_AUTOTICKS;
 
-        MakeControl(0, L"Static", L"背景图片：", 0, 16, 22, 84, 22, 0);
+        g_ui.lblImage = MakeControl(0, L"Static", L"Background image:", 0, 16, 22, 84, 22, 0);
         g_ui.editImage = MakeControl(WS_EX_CLIENTEDGE, L"Edit", L"", editStyle, 104, 18, 380, 26, IDC_EDIT_IMAGE);
-        g_ui.btnBrowse = MakeControl(0, L"Button", L"浏览...", buttonStyle, 494, 17, 104, 28, IDC_BTN_BROWSE);
+        g_ui.btnBrowse = MakeControl(0, L"Button", L"Browse...", buttonStyle, 494, 17, 104, 28, IDC_BTN_BROWSE);
 
-        MakeControl(0, L"Static", L"背景与图标之间的遮罩浓度（0 = 无遮罩，100 = 纯灰）：", 0, 16, 68, 380, 22, 0);
+        g_ui.lblOverlay = MakeControl(0, L"Static", L"", 0, 16, 68, 380, 22, 0);
         g_ui.sliderOverlay = MakeControl(0, TRACKBAR_CLASSW, L"", sliderStyle, 396, 60, 170, 34, IDC_SLIDER_OVERLAY);
         g_ui.valOverlay = MakeControl(0, L"Static", L"0", 0, 574, 68, 36, 22, IDC_VAL_OVERLAY);
 
-        MakeControl(0, L"Static", L"磁贴背景不透明度（0 = 完全透明，100 = 原样）：", 0, 16, 120, 380, 22, 0);
+        g_ui.lblTile = MakeControl(0, L"Static", L"", 0, 16, 120, 380, 22, 0);
         g_ui.sliderTile = MakeControl(0, TRACKBAR_CLASSW, L"", sliderStyle, 396, 112, 170, 34, IDC_SLIDER_TILE);
         g_ui.valTile = MakeControl(0, L"Static", L"100", 0, 574, 120, 36, 22, IDC_VAL_TILE);
 
-        MakeControl(0, L"Static", L"分组/文件夹底板不透明度（0 = 完全透明，100 = 原样）：", 0, 16, 172, 380, 22, 0);
+        g_ui.lblGroup = MakeControl(0, L"Static", L"", 0, 16, 172, 380, 22, 0);
         g_ui.sliderGroup = MakeControl(0, TRACKBAR_CLASSW, L"", sliderStyle, 396, 164, 170, 34, IDC_SLIDER_GROUP);
         g_ui.valGroup = MakeControl(0, L"Static", L"100", 0, 574, 172, 36, 22, IDC_VAL_GROUP);
 
-        g_ui.btnApply = MakeControl(0, L"Button", L"应用并注入", buttonStyle, 16, 232, 140, 34, IDC_BTN_APPLY);
-        g_ui.status = MakeControl(0, L"Static", L"提示：每次重启电脑后需要重新运行本程序；修改数值后需点“应用并注入”。", 0, 172, 240, 430, 40, IDC_STATIC_STATUS);
+        g_ui.btnApply = MakeControl(0, L"Button", L"Apply && Inject", buttonStyle, 16, 232, 140, 34, IDC_BTN_APPLY);
+        g_ui.status = MakeControl(0, L"Static", L"", 0, 172, 240, 380, 40, IDC_STATIC_STATUS);
+        g_ui.btnLang = MakeControl(0, L"Button", L"中文", buttonStyle, 566, 232, 80, 34, IDC_BTN_LANG);
+
+        ApplyLanguage(hwnd);
 
         // Load current configuration.
         std::wstring image = RegReadString(L"BackgroundImage");
@@ -514,6 +551,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
         {
         case IDC_BTN_BROWSE: OnBrowse(); return 0;
         case IDC_BTN_APPLY: OnApply(); return 0;
+        case IDC_BTN_LANG:
+            g_ui.chinese = !g_ui.chinese;
+            RegWriteString(L"Language", g_ui.chinese ? L"zh" : L"en");
+            ApplyLanguage(hwnd);
+            return 0;
         }
         return 0;
     case WM_CTLCOLORSTATIC:
@@ -531,6 +573,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
 bool RunGui(HINSTANCE instance)
 {
     g_ui.instance = instance;
+    // Interface defaults to English; the language button toggles and saves Chinese.
+    std::wstring language = RegReadString(L"Language");
+    g_ui.chinese = (language == L"zh" || language == L"zh-CN" || language == L"chinese");
     INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_BAR_CLASSES | ICC_STANDARD_CLASSES };
     InitCommonControlsEx(&icc);
 
@@ -547,7 +592,7 @@ bool RunGui(HINSTANCE instance)
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     RECT rect = { 0, 0, 640, 300 };
     AdjustWindowRect(&rect, style, FALSE);
-    HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"StartGlass — 开始屏幕背景与透明度", style,
+    HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"StartGlass", style,
         CW_USEDEFAULT, CW_USEDEFAULT, rect.right - rect.left, rect.bottom - rect.top, nullptr, nullptr, instance, nullptr);
     if (!hwnd)
         return false;
@@ -597,6 +642,20 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
 
     bool forceGui = false;
     bool cliMode = false;
+    bool chineseCli = false;
+    for (size_t i = 0; i + 1 < args.size(); ++i)
+    {
+        if (args[i] == L"--lang" || args[i] == L"-l")
+        {
+            const std::wstring& value = args[i + 1];
+            chineseCli = (value == L"zh" || value == L"zh-CN" || value == L"zh-cn" || value == L"中文");
+        }
+    }
+    auto Cli = [chineseCli](const wchar_t* en, const wchar_t* zh) -> const wchar_t*
+    {
+        return chineseCli ? zh : en;
+    };
+
     std::wstring image;
     bool hasImage = false;
     DWORD overlay = 0, tile = 100, group = 100;
@@ -610,7 +669,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
         {
             if (i + 1 >= args.size())
             {
-                parseError = std::wstring(L"参数 ") + name + L" 缺少取值";
+                parseError = std::wstring(Cli(L"Option ", L"参数 ")) + name + Cli(L" requires a value", L" 缺少取值");
                 return nullptr;
             }
             return args[++i].c_str();
@@ -618,6 +677,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
         if (arg == L"--gui")
         {
             forceGui = true;
+        }
+        else if (arg == L"--lang" || arg == L"-l")
+        {
+            const wchar_t* value = next(L"--lang");
+            if (!value) break;
         }
         else if (arg == L"--image" || arg == L"-i")
         {
@@ -633,7 +697,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
             if (!value) break;
             if (!ParsePercent(value, overlay))
             {
-                parseError = L"无效的透明度数值（应为 0-100）";
+                parseError = Cli(L"Invalid overlay value (expected 0-100)", L"无效的遮罩浓度数值（应为 0-100）");
                 break;
             }
             hasOverlay = true;
@@ -645,7 +709,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
             if (!value) break;
             if (!ParsePercent(value, tile))
             {
-                parseError = L"无效的磁贴透明度数值（应为 0-100）";
+                parseError = Cli(L"Invalid tile opacity value (expected 0-100)", L"无效的磁贴透明度数值（应为 0-100）");
                 break;
             }
             hasTile = true;
@@ -657,7 +721,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
             if (!value) break;
             if (!ParsePercent(value, group))
             {
-                parseError = L"无效的分组底板透明度数值（应为 0-100）";
+                parseError = Cli(L"Invalid group plate opacity value (expected 0-100)", L"无效的分组底板透明度数值（应为 0-100）");
                 break;
             }
             hasGroup = true;
@@ -681,27 +745,30 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     bool hasAnyApply = hasImage || hasOverlay || hasTile || hasGroup;
     if (!hasAnyApply)
     {
-        ConsolePrint(L"StartGlass - 开始屏幕背景与透明度工具");
-        ConsolePrint(L"用法：StartGlass.exe --image <图片路径> --overlay <0-100> --tile <0-100> --group <0-100>");
-        ConsolePrint(L"不带参数运行会打开图形界面。");
+        ConsolePrint(Cli(L"StartGlass - Start Screen Background & Opacity Tool", L"StartGlass - 开始屏幕背景与透明度工具"));
+        ConsolePrint(Cli(L"Usage: StartGlass.exe [--lang en|zh] [--image <path>] [--overlay <0-100>] [--tile <0-100>] [--group <0-100>]",
+            L"用法：StartGlass.exe [--lang en|zh] [--image <图片路径>] [--overlay <0-100>] [--tile <0-100>] [--group <0-100>]"));
+        ConsolePrint(Cli(L"Run without arguments to open the graphical interface (English by default).",
+            L"不带参数运行会打开图形界面（默认英文）。"));
         return 0;
     }
 
     if (hasImage && !RegWriteString(L"BackgroundImage", image))
     {
-        ConsolePrint(L"StartGlass: 写入注册表失败");
+        ConsolePrint(Cli(L"StartGlass: failed to write registry", L"StartGlass: 写入注册表失败"));
         return 1;
     }
-    if (hasOverlay && !RegWriteDword(L"BackgroundOpacity", overlay)) { ConsolePrint(L"StartGlass: 写入注册表失败"); return 1; }
-    if (hasTile && !RegWriteDword(L"TileOpacity", tile)) { ConsolePrint(L"StartGlass: 写入注册表失败"); return 1; }
-    if (hasGroup && !RegWriteDword(L"GroupPlateOpacity", group)) { ConsolePrint(L"StartGlass: 写入注册表失败"); return 1; }
+    if (hasOverlay && !RegWriteDword(L"BackgroundOpacity", overlay)) { ConsolePrint(Cli(L"StartGlass: failed to write registry", L"StartGlass: 写入注册表失败")); return 1; }
+    if (hasTile && !RegWriteDword(L"TileOpacity", tile)) { ConsolePrint(Cli(L"StartGlass: failed to write registry", L"StartGlass: 写入注册表失败")); return 1; }
+    if (hasGroup && !RegWriteDword(L"GroupPlateOpacity", group)) { ConsolePrint(Cli(L"StartGlass: failed to write registry", L"StartGlass: 写入注册表失败")); return 1; }
 
     std::wstring error;
     if (!ApplyEverything(error))
     {
-        ConsolePrint(L"StartGlass: 失败 - " + error);
+        ConsolePrint(std::wstring(Cli(L"StartGlass: failed - ", L"StartGlass: 失败 - ")) + error);
         return 1;
     }
-    ConsolePrint(L"StartGlass: 已应用并注入。请按 Win 键查看开始屏幕效果。");
+    ConsolePrint(Cli(L"StartGlass: applied and injected. Press the Win key to view the Start screen.",
+        L"StartGlass: 已应用并注入。请按 Win 键查看开始屏幕效果。"));
     return 0;
 }

@@ -8,14 +8,16 @@ Windows 10（全屏开始屏幕）自定义背景图与透明度工具，单个 
 - 调节背景图与图标之间的灰色遮罩浓度（0–100）
 - 调节磁贴底板（`Rectangle#Background`）背景不透明度（0–100，0 = 只剩图标与文字）
 - 调节分组/文件夹底板（`EdpGroupPlate`）不透明度（0–100）
-- 中文图形界面 + 命令行参数
+- 图形界面默认英文，可通过右上角 `中文 / English` 按钮即时切换并记住选择；命令行同样默认英文（`--lang zh` 可切中文）
+- 命令行参数
 
 ## 用法
 
-- 双击 `StartGlass.exe`：打开中文配置窗口，选图、拖动滑块，点“应用并注入”。
+- 双击 `StartGlass.exe`：打开配置窗口（默认英文界面，点击 `中文` 按钮切换为中文），选图、拖动滑块，点“Apply & Inject”/“应用并注入”。
 - 命令行：
   ```
   StartGlass.exe --image "D:\Pics\bg.jpg" --overlay 0 --tile 60 --group 40
+  StartGlass.exe --lang zh --image "D:\Pics\bg.jpg" --overlay 0
   ```
 - 不带参数直接运行本程序只会走图形界面；每次重启电脑或开始菜单宿主进程重启后需重新运行一次本程序。
 
@@ -44,6 +46,11 @@ Windows 10（全屏开始屏幕）自定义背景图与透明度工具，单个 
 | `BackgroundOpacity` | DWORD | 0–100，遮罩浓度 |
 | `TileOpacity` | DWORD | 0–100，磁贴底板不透明度（默认 100） |
 | `GroupPlateOpacity` | DWORD | 0–100，分组/文件夹底板不透明度（默认 100） |
+| `Language` | REG_SZ | 界面语言：`en`（默认，英文）或 `zh`（中文） |
+
+注意：开始菜单宿主是 AppContainer 进程，无法读取 `HKCU\Software\StartGlass`。加载器会在注入前把
+`BackgroundOpacity`、`TileOpacity`、`GroupPlateOpacity` 写入宿主包临时目录的 `startglass-config.dat`，
+内嵌 DLL 从该文件读取数值。
 
 ## 构建
 
