@@ -6,6 +6,7 @@
 
 #include <string>
 #include <utility>
+#include <cstdio>
 
 using namespace winrt;
 using namespace winrt::Windows::Foundation;
@@ -33,6 +34,27 @@ DWORD ReadDword(const wchar_t* name, DWORD fallback)
 DWORD ClampPercent(DWORD value)
 {
     return value > 100 ? 100 : value;
+}
+
+void DebugLog(const std::wstring& line)
+{
+    wchar_t tempDir[MAX_PATH] = {};
+    GetTempPathW(MAX_PATH, tempDir);
+    std::wstring path = std::wstring(tempDir) + L"startglass-debug.log";
+    HANDLE file = CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+        return;
+    std::wstring text = line + L"\r\n";
+    int len = WideCharToMultiByte(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
+    if (len > 0)
+    {
+        std::string utf8(static_cast<size_t>(len), '\0');
+        WideCharToMultiByte(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), utf8.data(), len, nullptr, nullptr);
+        DWORD written = 0;
+        WriteFile(file, utf8.data(), static_cast<DWORD>(utf8.size()), &written, nullptr);
+    }
+    CloseHandle(file);
 }
 
 class GlassWatcher : public implements<GlassWatcher, IVisualTreeServiceCallback2, non_agile>
@@ -78,15 +100,26 @@ public:
             }
             else if (type == L"Windows.UI.Xaml.Shapes.Rectangle" && (name == L"Background" || name == L"BackgroundElement"))
             {
+                DebugLog(L"match tile name=" + std::wstring(name) + L" type=" + std::wstring(type));
                 ApplyRectangleOpacity(element, L"TileOpacity");
             }
             else if (name == L"EdpGroupPlate")
             {
+                DebugLog(L"match plate name=" + std::wstring(name) + L" type=" + std::wstring(type));
                 ApplyRectangleOpacity(element, L"GroupPlateOpacity");
             }
+            else if (name == L"BackgroundElement" || name == L"Background" || name == L"EdpGroupPlate")
+            {
+                DebugLog(L"unmatched name=" + std::wstring(name) + L" type=" + std::wstring(type));
+            }
+        }
+        catch (const winrt::hresult_error& e)
+        {
+            DebugLog(std::wstring(L"exception: ") + e.message().c_str());
         }
         catch (...)
         {
+            DebugLog(L"unknown exception");
         }
         return S_OK;
     }
@@ -158,6 +191,7 @@ private:
     {
         const double target = double(ClampPercent(ReadDword(valueName, 100))) / 100.0;
         Shapes::Rectangle rect = FromHandle<Shapes::Rectangle>(element.Handle);
+        DebugLog(std::wstring(L"apply ") + valueName + L" target=" + std::to_wstring(target) + L" w=" + std::to_wstring(rect.ActualWidth()) + L" h=" + std::to_wstring(rect.ActualHeight()));
         rect.Opacity(target);
 
         // Tile templates apply their visual state after the element is added; re-apply on Loaded
