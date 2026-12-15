@@ -62,3 +62,5 @@ GitHub Actions（`.github/workflows/build.yml`）在 `windows-latest` 上用 MSV
 ## 许可
 
 本仓库为独立重写实现，不包含 TranslucentSM 源码。
+
+本项目基于 MIT License 开源。
