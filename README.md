@@ -23,14 +23,6 @@ StartGlass.exe --image "D:\Pics\bg.jpg" --overlay 0 --tile 50 --group 50
 
 参数：`--image`、`--overlay`、`--tile`、`--group`、`--auto` / `--no-auto`、`--lang en|zh`、`--gui`。
 
-## 原理
-
-`StartGlass.exe` 内嵌 `StartGlassTap.dll`，通过 `InitializeXamlDiagnosticsEx` 注入
-`StartMenuExperienceHost.exe`，调整全屏开始屏幕的可视化树元素。
-
-配置保存在 `HKCU\Software\StartGlass`。由于开始菜单宿主运行在 AppContainer 中，加载器会把数值参数
-写入宿主包临时目录的 `startglass-config.dat`，DLL 从该文件读取。
-
 ## 构建
 
 GitHub Actions（`.github/workflows/build.yml`）在 `windows-latest` 上编译 DLL 并嵌入 exe。
