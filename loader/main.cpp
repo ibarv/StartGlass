@@ -734,6 +734,77 @@ void RemoveAutoStart()
     std::wstring lnkPath = StartupShortcutPath();
     if (!lnkPath.empty())
         DeleteFileW(lnkPath.c_str());
+    HKEY approved = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kStartupApprovedPath, 0, KEY_SET_VALUE, &approved) == ERROR_SUCCESS)
+    {
+        RegDeleteValueW(approved, kRunValueName);
+        RegCloseKey(approved);
+    }
+}
+
+void RestartStartHostClean()
+{
+    KillStartHost();
+    Sleep(400);
+    keybd_event(VK_CONTROL, 0, 0, 0);
+    keybd_event(VK_ESCAPE, 0, 0, 0);
+    keybd_event(VK_ESCAPE, 0, KEYEVENTF_KEYUP, 0);
+    keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0);
+    DWORD pid = 0;
+    for (int i = 0; i < 60; ++i)
+    {
+        Sleep(150);
+        pid = FindProcessId(kHostExe);
+        if (pid)
+            break;
+    }
+    if (pid)
+    {
+        Sleep(1200);
+        keybd_event(VK_ESCAPE, 0, 0, 0);
+        keybd_event(VK_ESCAPE, 0, KEYEVENTF_KEYUP, 0);
+        Sleep(500);
+    }
+}
+
+bool ResetEverything(std::wstring& error)
+{
+    // Remove auto-start registration and stop the background watcher.
+    RemoveAutoStart();
+    Sleep(700);
+
+    std::wstring autoDir = AutoStartDir();
+    if (!autoDir.empty())
+    {
+        DeleteFileW((autoDir + L"\\StartGlass.exe").c_str());
+        DeleteFileW((autoDir + L"\\watcher.log").c_str());
+        RemoveDirectoryW(autoDir.c_str());
+    }
+
+    // Stop the Start host so the injected DLL is unloaded and its files can be deleted.
+    KillStartHost();
+    Sleep(400);
+
+    std::wstring dir = PackageTempDir();
+    if (!dir.empty())
+    {
+        DeleteFileW((dir + kTapDllName).c_str());
+        DeleteFileW((dir + L"\\startglass-bg.img").c_str());
+        DeleteFileW((dir + L"\\startglass-config.dat").c_str());
+        DeleteFileW((dir + L"\\startglass-debug.log").c_str());
+        DeleteFileW((dir + L"\\startglass.log").c_str());
+    }
+
+    LONG status = RegDeleteTreeW(HKEY_CURRENT_USER, kRegPath);
+    if (status != ERROR_SUCCESS && status != ERROR_FILE_NOT_FOUND && status != ERROR_PATH_NOT_FOUND)
+    {
+        error = L"删除注册表配置失败，错误码 " + std::to_wstring(status);
+        return false;
+    }
+
+    // Restart the Start host without injection so the default Start screen is active immediately.
+    RestartStartHostClean();
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -780,6 +851,7 @@ struct GuiState
     HWND valTile = nullptr;
     HWND valGroup = nullptr;
     HWND btnApply = nullptr;
+    HWND btnReset = nullptr;
     HWND chkAuto = nullptr;
     HWND status = nullptr;
     bool chinese = false;
@@ -806,6 +878,7 @@ void ApplyLanguage(HWND hwnd)
     SetWindowTextW(g_ui.btnBrowse, Tr(L"Browse...", L"浏览..."));
     SetWindowTextW(g_ui.btnApply, Tr(L"Apply && Inject", L"应用并注入"));
     SetWindowTextW(g_ui.btnLang, Tr(L"中文", L"English"));
+    SetWindowTextW(g_ui.btnReset, Tr(L"Reset", L"重置"));
     SetWindowTextW(g_ui.chkAuto, Tr(L"Apply automatically at sign-in (background watcher)", L"开机自动应用（后台自动注入）"));
     SetWindowTextW(g_ui.status, Tr(L"Tip: run this program again after each reboot; click \"Apply & Inject\" after changing values.",
         L"提示：每次重启电脑后需要重新运行本程序；修改数值后需点“应用并注入”。"));
@@ -888,6 +961,46 @@ void OnApply()
         SetWindowTextW(g_ui.status, (std::wstring(Tr(L"Failed: ", L"失败：")) + error).c_str());
 }
 
+void OnReset()
+{
+    if (MessageBoxW(g_ui.hwndOwnerPlaceholder,
+            Tr(L"Reset all StartGlass settings and restore the default Start screen?",
+                L"确定要重置所有 StartGlass 设置并恢复默认开始屏幕吗？"),
+            L"StartGlass", MB_ICONQUESTION | MB_YESNO) != IDYES)
+        return;
+
+    SetWindowTextW(g_ui.status, Tr(L"Resetting, please wait...", L"正在重置，请稍候..."));
+    UpdateWindow(g_ui.status);
+    EnableWindow(g_ui.btnApply, FALSE);
+    EnableWindow(g_ui.btnReset, FALSE);
+
+    std::wstring error;
+    bool ok = ResetEverything(error);
+    EnableWindow(g_ui.btnApply, TRUE);
+    EnableWindow(g_ui.btnReset, TRUE);
+    if (!ok)
+    {
+        SetWindowTextW(g_ui.status, (std::wstring(Tr(L"Failed: ", L"失败：")) + error).c_str());
+        return;
+    }
+
+    SetWindowTextW(g_ui.editImage, L"");
+    struct SliderInit { HWND slider; HWND label; DWORD value; };
+    SliderInit sliders[] = {
+        { g_ui.sliderOverlay, g_ui.valOverlay, 0 },
+        { g_ui.sliderTile, g_ui.valTile, 100 },
+        { g_ui.sliderGroup, g_ui.valGroup, 100 },
+    };
+    for (auto& s : sliders)
+    {
+        SendMessageW(s.slider, TBM_SETPOS, TRUE, static_cast<LPARAM>(s.value));
+        UpdateValueLabel(s.slider, s.label);
+    }
+    SendMessageW(g_ui.chkAuto, BM_SETCHECK, BST_UNCHECKED, 0);
+    SetWindowTextW(g_ui.status, Tr(L"Reset complete. All StartGlass settings were removed and the Start screen is back to default.",
+        L"已重置：所有 StartGlass 设置已清除，开始屏幕已恢复默认。"));
+}
+
 LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
 {
     switch (message)
@@ -923,6 +1036,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
         g_ui.btnApply = MakeControl(0, L"Button", L"Apply && Inject", buttonStyle, 16, 232, 140, 34, IDC_BTN_APPLY);
         g_ui.status = MakeControl(0, L"Static", L"", 0, 172, 236, 376, 36, IDC_STATIC_STATUS);
         g_ui.btnLang = MakeControl(0, L"Button", L"中文", buttonStyle, 558, 232, 86, 34, IDC_BTN_LANG);
+        g_ui.btnReset = MakeControl(0, L"Button", L"Reset", buttonStyle, 552, 272, 92, 30, IDC_BTN_RESET);
         g_ui.chkAuto = MakeControl(0, L"Button", L"", WS_TABSTOP | BS_AUTOCHECKBOX, 16, 278, 460, 24, IDC_CHK_AUTO);
         if (RegReadDword(L"AutoStart", 0) == 1)
             SendMessageW(g_ui.chkAuto, BM_SETCHECK, BST_CHECKED, 0);
@@ -960,6 +1074,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
         {
         case IDC_BTN_BROWSE: OnBrowse(); return 0;
         case IDC_BTN_APPLY: OnApply(); return 0;
+        case IDC_BTN_RESET: OnReset(); return 0;
         case IDC_BTN_LANG:
             g_ui.chinese = !g_ui.chinese;
             RegWriteString(L"Language", g_ui.chinese ? L"zh" : L"en");
@@ -1100,7 +1215,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     bool hasImage = false;
     DWORD overlay = 0, tile = 100, group = 100;
     bool hasOverlay = false, hasTile = false, hasGroup = false;
-    bool hasAuto = false, hasNoAuto = false;
+    bool hasAuto = false, hasNoAuto = false, hasReset = false;
     std::wstring parseError;
 
     for (size_t i = 0; i < args.size(); ++i)
@@ -1127,6 +1242,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
         else if (arg == L"--no-auto")
         {
             hasNoAuto = true;
+            cliMode = true;
+        }
+        else if (arg == L"--reset")
+        {
+            hasReset = true;
             cliMode = true;
         }
         else if (arg == L"--lang" || arg == L"-l")
@@ -1194,15 +1314,30 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     }
 
     bool hasAnyApply = hasImage || hasOverlay || hasTile || hasGroup;
-    if (!hasAnyApply && !hasAuto && !hasNoAuto)
+    if (!hasAnyApply && !hasAuto && !hasNoAuto && !hasReset)
     {
         ConsolePrint(Cli(L"StartGlass - Start Screen Background & Opacity Tool", L"StartGlass - 开始屏幕背景与透明度工具"));
-        ConsolePrint(Cli(L"Usage: StartGlass.exe [--lang en|zh] [--image <path>] [--overlay <0-100>] [--tile <0-100>] [--group <0-100>] [--auto|--no-auto]",
-            L"用法：StartGlass.exe [--lang en|zh] [--image <图片路径>] [--overlay <0-100>] [--tile <0-100>] [--group <0-100>] [--auto|--no-auto]"));
+        ConsolePrint(Cli(L"Usage: StartGlass.exe [--lang en|zh] [--image <path>] [--overlay <0-100>] [--tile <0-100>] [--group <0-100>] [--auto|--no-auto] [--reset]",
+            L"用法：StartGlass.exe [--lang en|zh] [--image <图片路径>] [--overlay <0-100>] [--tile <0-100>] [--group <0-100>] [--auto|--no-auto] [--reset]"));
         ConsolePrint(Cli(L"Run without arguments to open the graphical interface (English by default).",
             L"不带参数运行会打开图形界面（默认英文）。"));
         ConsolePrint(Cli(L"--auto installs a background watcher that applies the settings automatically after every sign-in.",
             L"--auto 安装后台守护，登录后自动注入并应用当前设置。"));
+        ConsolePrint(Cli(L"--reset removes all StartGlass settings, files and injection and restores the default Start screen.",
+            L"--reset 清除所有 StartGlass 设置、文件和注入，恢复默认开始屏幕。"));
+        return 0;
+    }
+
+    if (hasReset)
+    {
+        std::wstring resetError;
+        if (!ResetEverything(resetError))
+        {
+            ConsolePrint(std::wstring(Cli(L"StartGlass: reset failed - ", L"StartGlass: 重置失败 - ")) + resetError);
+            return 1;
+        }
+        ConsolePrint(Cli(L"StartGlass: reset complete. All settings were removed and the Start screen is back to default.",
+            L"StartGlass: 已重置，所有设置已清除，开始屏幕已恢复默认。"));
         return 0;
     }
 
