@@ -22,12 +22,19 @@ constexpr GUID kTapClsid = { 0x7a0d4e2c, 0x9b3f, 0x4d61, { 0x8e, 0x52, 0x3f, 0x1
 const wchar_t* const kRegPath = L"Software\\StartGlass";
 const wchar_t* const kBgFileName = L"startglass-bg.img";
 
+void DebugLog(const std::wstring& line);
+
 DWORD ReadDword(const wchar_t* name, DWORD fallback)
 {
     DWORD value = fallback;
     DWORD size = sizeof(value);
-    if (RegGetValueW(HKEY_CURRENT_USER, kRegPath, name, RRF_RT_REG_DWORD, nullptr, &value, &size) != ERROR_SUCCESS)
+    LONG result = RegGetValueW(HKEY_CURRENT_USER, kRegPath, name, RRF_RT_REG_DWORD, nullptr, &value, &size);
+    if (result != ERROR_SUCCESS)
+    {
+        DebugLog(std::wstring(L"regfail ") + name + L" result=" + std::to_wstring(result));
         return fallback;
+    }
+    DebugLog(std::wstring(L"regok ") + name + L"=" + std::to_wstring(value));
     return value;
 }
 
