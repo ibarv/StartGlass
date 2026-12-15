@@ -1,32 +1,32 @@
 # StartGlass
 
-Windows 10 全屏开始屏幕背景与透明度自定义工具，单个 `StartGlass.exe`。
+A single-file Windows 10 tool to customize the fullscreen Start screen background and transparency.
 
-## 功能
+## Features
 
-- 自定义开始屏幕背景图
-- 调节背景与图标之间的遮罩浓度
-- 调节磁贴、分组/文件夹底板不透明度
-- 左侧侧边栏始终透明
-- 图形界面默认英文，可切换中文
-- 命令行参数与开机自动应用（可选）
+- Custom Start screen background image
+- Adjustable overlay between the background and icons
+- Adjustable tile and group/folder plate opacity
+- Transparent left sidebar
+- English GUI (switchable to Chinese)
+- CLI options and optional auto-apply at sign-in
 
-## 用法
+## Usage
 
-直接运行 `StartGlass.exe`，选择背景图、拖动滑块，点击 **Apply & Inject**，然后按 Win 键查看效果。
+Run `StartGlass.exe`, choose an image, adjust the sliders, click **Apply & Inject**, then press the Win key.
 
-命令行示例：
+CLI example:
 
 ```
 StartGlass.exe --image "D:\Pics\bg.jpg" --overlay 0 --tile 50 --group 50
 ```
 
-参数：`--image`、`--overlay`、`--tile`、`--group`、`--auto` / `--no-auto`、`--lang en|zh`、`--gui`。
+Options: `--image`, `--overlay`, `--tile`, `--group`, `--auto` / `--no-auto`, `--lang en|zh`, `--gui`.
 
-## 构建
+## Build
 
-GitHub Actions（`.github/workflows/build.yml`）在 `windows-latest` 上编译 DLL 并嵌入 exe。
+GitHub Actions (`.github/workflows/build.yml`) builds the DLL on `windows-latest` and embeds it into the exe.
 
-## 许可
+## License
 
-MIT License（独立实现，不包含 TranslucentSM 源码）。
+MIT License (independent implementation, does not include TranslucentSM source code).
