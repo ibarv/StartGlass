@@ -109,7 +109,13 @@ public:
                 Border layer = FromHandle<Border>(element.Handle);
                 layer.Opacity(double(ClampPercent(ReadDword(L"BackgroundOpacity", 0))) / 100.0);
             }
-            else if (type == L"Windows.UI.Xaml.Shapes.Rectangle" && (name == L"Background" || name == L"BackgroundElement"))
+            else if (type == L"Windows.UI.Xaml.Shapes.Rectangle" && name == L"BackgroundElement")
+            {
+                // Left navigation pane (48x824) and strip backgrounds: always fully transparent so they
+                // show the background image instead of a gray tint, independent of the tile opacity.
+                ApplyOpacityValue(element, 0.0);
+            }
+            else if (type == L"Windows.UI.Xaml.Shapes.Rectangle" && name == L"Background")
             {
                 ApplyRectangleOpacity(element, L"TileOpacity");
             }
@@ -204,7 +210,11 @@ private:
 
     void ApplyRectangleOpacity(const VisualElement& element, const wchar_t* valueName)
     {
-        const double target = double(ClampPercent(ReadDword(valueName, 100))) / 100.0;
+        ApplyOpacityValue(element, double(ClampPercent(ReadDword(valueName, 100))) / 100.0);
+    }
+
+    void ApplyOpacityValue(const VisualElement& element, double target)
+    {
         Shapes::Rectangle rect = FromHandle<Shapes::Rectangle>(element.Handle);
         rect.Opacity(target);
 
