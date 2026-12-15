@@ -155,7 +155,7 @@ public:
                 if (auto acrylic = background.try_as<AcrylicBrush>())
                 {
                     acrylic.TintOpacity(0);
-                    acrylic.TintLuminosityOpacity(0);
+                    acrylic.TintLuminosityOpacity(IReference<double>(0.0));
                 }
                 else
                 {
