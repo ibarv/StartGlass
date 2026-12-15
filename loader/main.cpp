@@ -12,6 +12,7 @@
 #include <sddl.h>
 #include <tlhelp32.h>
 #include <psapi.h>
+#include <shlobj.h>
 
 #include <cstdio>
 #include <string>
@@ -395,6 +396,36 @@ bool ApplyEverything(std::wstring& error)
 // Background watcher (auto-start at sign-in) and auto-start installation
 // ---------------------------------------------------------------------------
 
+std::wstring AutoStartDir();
+const wchar_t* const kStartupApprovedPath = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
+const wchar_t* const kStartupLinkName = L"StartGlass.lnk";
+
+void WatchLog(const std::wstring& text, bool resetFile = false)
+{
+    std::wstring dir = AutoStartDir();
+    if (dir.empty())
+        return;
+    std::wstring path = dir + L"\\watcher.log";
+    HANDLE file = CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, resetFile ? CREATE_ALWAYS : OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+        return;
+    SYSTEMTIME st = {};
+    GetLocalTime(&st);
+    wchar_t stamp[32] = {};
+    swprintf_s(stamp, L"%04u-%02u-%02u %02u:%02u:%02u ", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    std::wstring line = std::wstring(stamp) + text + L"\r\n";
+    int len = WideCharToMultiByte(CP_UTF8, 0, line.c_str(), static_cast<int>(line.size()), nullptr, 0, nullptr, nullptr);
+    if (len > 0)
+    {
+        std::string utf8(static_cast<size_t>(len), '\0');
+        WideCharToMultiByte(CP_UTF8, 0, line.c_str(), static_cast<int>(line.size()), utf8.data(), len, nullptr, nullptr);
+        DWORD written = 0;
+        WriteFile(file, utf8.data(), static_cast<DWORD>(utf8.size()), &written, nullptr);
+    }
+    CloseHandle(file);
+}
+
 bool EnsureWatcherFiles(std::wstring& dllPath)
 {
     std::wstring dir = PackageTempDir();
@@ -415,22 +446,29 @@ bool EnsureWatcherFiles(std::wstring& dllPath)
 
 int RunWatcher()
 {
+    SetLastError(0);
     HANDLE watchMutex = CreateMutexW(nullptr, TRUE, kWatchMutexName);
     if (watchMutex && GetLastError() == ERROR_ALREADY_EXISTS)
     {
+        WatchLog(L"already running; exit");
         CloseHandle(watchMutex);
         return 0;
     }
     HANDLE stopEvent = CreateEventW(nullptr, TRUE, FALSE, kWatchStopEventName);
-    if (RegReadDword(L"AutoStart", 0) != 1)
+    const DWORD autoStart = RegReadDword(L"AutoStart", 0);
+    WatchLog(L"start pid=" + std::to_wstring(GetCurrentProcessId()) + L" autostart=" + std::to_wstring(autoStart) +
+        L" event=" + (stopEvent ? L"ok" : L"null"), true);
+    if (autoStart != 1)
     {
+        WatchLog(L"exit: autostart disabled");
         if (stopEvent) CloseHandle(stopEvent);
         if (watchMutex) { ReleaseMutex(watchMutex); CloseHandle(watchMutex); }
         return 0;
     }
 
     std::wstring dllPath;
-    EnsureWatcherFiles(dllPath);
+    bool filesOk = EnsureWatcherFiles(dllPath);
+    WatchLog(std::wstring(L"files ") + (filesOk ? L"ok" : L"failed") + L" dll=" + dllPath);
 
     DWORD trackedPid = 0;
     bool injected = false;
@@ -439,13 +477,20 @@ int RunWatcher()
     DWORD lastOverlay = RegReadDword(L"BackgroundOpacity", 0);
     DWORD lastTile = RegReadDword(L"TileOpacity", 100);
     DWORD lastGroup = RegReadDword(L"GroupPlateOpacity", 100);
+    std::wstring lastInjectError;
 
     for (;;)
     {
         if (stopEvent && WaitForSingleObject(stopEvent, 0) == WAIT_OBJECT_0)
+        {
+            WatchLog(L"exit: stop event");
             break;
+        }
         if (RegReadDword(L"AutoStart", 0) != 1)
+        {
+            WatchLog(L"exit: autostart disabled");
             break;
+        }
 
         ULONGLONG now = GetTickCount64();
         if (now - lastSync > 1500)
@@ -462,6 +507,7 @@ int RunWatcher()
                 lastTile = tile;
                 lastGroup = group;
                 EnsureWatcherFiles(dllPath);
+                WatchLog(L"config changed; files refreshed");
             }
         }
 
@@ -477,6 +523,8 @@ int RunWatcher()
         {
             trackedPid = pid;
             injected = false;
+            lastInjectError.clear();
+            WatchLog(L"host detected pid=" + std::to_wstring(pid));
             EnsureWatcherFiles(dllPath);
         }
 
@@ -485,19 +533,28 @@ int RunWatcher()
             if (IsTapLoaded(pid))
             {
                 injected = true;
+                WatchLog(L"tap already loaded pid=" + std::to_wstring(pid));
             }
             else
             {
                 MutexGuard injectLock(kInjectMutexName);
                 bool loadedNow = IsTapLoaded(pid);
+                std::wstring error;
                 if (!loadedNow)
                 {
-                    std::wstring error;
                     if (TryInject(dllPath, pid, error))
                         loadedNow = true;
                 }
                 if (loadedNow)
+                {
                     injected = true;
+                    WatchLog(L"injected ok pid=" + std::to_wstring(pid));
+                }
+                else if (error != lastInjectError)
+                {
+                    lastInjectError = error;
+                    WatchLog(L"inject retry pid=" + std::to_wstring(pid) + L" " + error);
+                }
             }
             if (!injected)
                 Sleep(60);
@@ -531,6 +588,47 @@ std::wstring AutoStartDir()
     if (GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH) == 0)
         return L"";
     return std::wstring(localAppData) + L"\\StartGlass";
+}
+
+std::wstring StartupShortcutPath()
+{
+    wchar_t appData[MAX_PATH] = {};
+    if (GetEnvironmentVariableW(L"APPDATA", appData, MAX_PATH) == 0)
+        return L"";
+    return std::wstring(appData) + L"\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\" + kStartupLinkName;
+}
+
+bool CreateStartupShortcut(const std::wstring& target, std::wstring& error)
+{
+    std::wstring lnkPath = StartupShortcutPath();
+    if (lnkPath.empty())
+        return true;
+    size_t slash = lnkPath.find_last_of(L'\\');
+    if (slash != std::wstring::npos)
+        CreateDirectoryW(lnkPath.substr(0, slash).c_str(), nullptr);
+
+    HRESULT initHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    IShellLinkW* link = nullptr;
+    bool ok = false;
+    if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&link))))
+    {
+        link->SetPath(target.c_str());
+        link->SetArguments(L"--watch");
+        link->SetWorkingDirectory(AutoStartDir().c_str());
+        link->SetDescription(L"StartGlass background watcher");
+        IPersistFile* file = nullptr;
+        if (SUCCEEDED(link->QueryInterface(IID_PPV_ARGS(&file))))
+        {
+            ok = SUCCEEDED(file->Save(lnkPath.c_str(), TRUE));
+            file->Release();
+        }
+        link->Release();
+    }
+    if (SUCCEEDED(initHr))
+        CoUninitialize();
+    if (!ok)
+        error = L"无法创建启动文件夹快捷方式";
+    return ok;
 }
 
 bool InstallAutoStart(std::wstring& error)
@@ -578,6 +676,19 @@ bool InstallAutoStart(std::wstring& error)
         error = L"无法写入开机启动项";
         return false;
     }
+
+    // Make sure Windows does not leave the Run entry disabled in Startup Apps.
+    HKEY approved = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, kStartupApprovedPath, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &approved, nullptr) == ERROR_SUCCESS)
+    {
+        const BYTE enabled[12] = { 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+        RegSetValueExW(approved, kRunValueName, 0, REG_BINARY, enabled, sizeof(enabled));
+        RegCloseKey(approved);
+    }
+
+    if (!CreateStartupShortcut(target, error))
+        return false;
+
     if (!RegWriteDword(L"AutoStart", 1))
     {
         error = L"无法保存自动启动设置";
@@ -620,6 +731,9 @@ void RemoveAutoStart()
         RegDeleteValueW(key, kRunValueName);
         RegCloseKey(key);
     }
+    std::wstring lnkPath = StartupShortcutPath();
+    if (!lnkPath.empty())
+        DeleteFileW(lnkPath.c_str());
 }
 
 // ---------------------------------------------------------------------------
