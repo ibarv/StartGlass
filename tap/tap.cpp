@@ -19,22 +19,54 @@ namespace Shapes = winrt::Windows::UI::Xaml::Shapes;
 namespace {
 
 constexpr GUID kTapClsid = { 0x7a0d4e2c, 0x9b3f, 0x4d61, { 0x8e, 0x52, 0x3f, 0x1c, 0x6a, 0x9b, 0x0d, 0x77 } };
-const wchar_t* const kRegPath = L"Software\\StartGlass";
+const wchar_t* const kConfigFileName = L"startglass-config.dat";
 const wchar_t* const kBgFileName = L"startglass-bg.img";
+constexpr DWORD kConfigMagic = 0x534C4753; // 'SGLS'
+
+struct RuntimeConfig
+{
+    DWORD magic;
+    DWORD overlay;
+    DWORD tile;
+    DWORD group;
+};
 
 void DebugLog(const std::wstring& line);
 
+bool ReadRuntimeConfig(RuntimeConfig& config)
+{
+    wchar_t tempDir[MAX_PATH] = {};
+    GetTempPathW(MAX_PATH, tempDir);
+    std::wstring path = std::wstring(tempDir) + kConfigFileName;
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+        return false;
+    DWORD read = 0;
+    BOOL ok = ReadFile(file, &config, sizeof(config), &read, nullptr);
+    CloseHandle(file);
+    return ok && read == sizeof(config) && config.magic == kConfigMagic;
+}
+
+// The Start host runs inside an AppContainer and cannot read HKCU\Software\StartGlass
+// (RegGetValueW fails with ERROR_ACCESS_DENIED), so the loader mirrors the settings
+// into a small binary file in the host's package temp folder.
 DWORD ReadDword(const wchar_t* name, DWORD fallback)
 {
-    DWORD value = fallback;
-    DWORD size = sizeof(value);
-    LONG result = RegGetValueW(HKEY_CURRENT_USER, kRegPath, name, RRF_RT_REG_DWORD, nullptr, &value, &size);
-    if (result != ERROR_SUCCESS)
+    RuntimeConfig config = {};
+    if (!ReadRuntimeConfig(config))
     {
-        DebugLog(std::wstring(L"regfail ") + name + L" result=" + std::to_wstring(result));
+        DebugLog(std::wstring(L"config-missing while reading ") + name);
         return fallback;
     }
-    DebugLog(std::wstring(L"regok ") + name + L"=" + std::to_wstring(value));
+    DWORD value = fallback;
+    if (wcscmp(name, L"BackgroundOpacity") == 0)
+        value = config.overlay;
+    else if (wcscmp(name, L"TileOpacity") == 0)
+        value = config.tile;
+    else if (wcscmp(name, L"GroupPlateOpacity") == 0)
+        value = config.group;
+    DebugLog(std::wstring(L"config ") + name + L"=" + std::to_wstring(value));
     return value;
 }
 
@@ -114,6 +146,22 @@ public:
             {
                 DebugLog(L"match plate name=" + std::wstring(name) + L" type=" + std::wstring(type));
                 ApplyRectangleOpacity(element, L"GroupPlateOpacity");
+            }
+            else if (name == L"BackgroundElement" && type == L"Windows.UI.Xaml.Controls.Border")
+            {
+                // Navigation pane acrylic background; hide its tint so it does not turn gray.
+                Border pane = FromHandle<Border>(element.Handle);
+                auto background = pane.Background();
+                if (auto acrylic = background.try_as<AcrylicBrush>())
+                {
+                    acrylic.TintOpacity(0);
+                    acrylic.TintLuminosityOpacity(0);
+                }
+                else
+                {
+                    pane.Background(SolidColorBrush(Colors::Transparent()));
+                }
+                DebugLog(L"match navpane border");
             }
             else if (name == L"BackgroundElement" || name == L"Background" || name == L"EdpGroupPlate")
             {

@@ -28,6 +28,16 @@ const wchar_t* const kRegPath = L"Software\\StartGlass";
 const wchar_t* const kHostExe = L"StartMenuExperienceHost.exe";
 const wchar_t* const kBgCacheName = L"\\startglass-bg.img";
 const wchar_t* const kTapDllName = L"\\StartGlassTap.dll";
+const wchar_t* const kConfigName = L"\\startglass-config.dat";
+constexpr DWORD kConfigMagic = 0x534C4753; // 'SGLS'
+
+struct RuntimeConfig
+{
+    DWORD magic;
+    DWORD overlay;
+    DWORD tile;
+    DWORD group;
+};
 
 enum ControlId : int
 {
@@ -213,6 +223,35 @@ bool SyncBackgroundImage(std::wstring& error)
     return true;
 }
 
+bool WriteRuntimeConfig(const std::wstring& dir, std::wstring& error)
+{
+    // The Start host is an AppContainer process and cannot read HKCU\Software\StartGlass,
+    // so mirror the numeric settings into a binary file inside its package temp folder.
+    RuntimeConfig config = {};
+    config.magic = kConfigMagic;
+    config.overlay = RegReadDword(L"BackgroundOpacity", 0);
+    config.tile = RegReadDword(L"TileOpacity", 100);
+    config.group = RegReadDword(L"GroupPlateOpacity", 100);
+
+    std::wstring path = dir + kConfigName;
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+    {
+        error = L"写入运行配置失败，错误码 " + std::to_wstring(GetLastError());
+        return false;
+    }
+    DWORD written = 0;
+    BOOL ok = WriteFile(file, &config, sizeof(config), &written, nullptr);
+    CloseHandle(file);
+    if (!ok || written != sizeof(config))
+    {
+        error = L"写入运行配置失败，错误码 " + std::to_wstring(GetLastError());
+        return false;
+    }
+    GrantReadToAppPackages(path);
+    return true;
+}
+
 bool InjectIntoStartHost(const std::wstring& dllPath, std::wstring& error)
 {
     KillStartHost();
@@ -287,6 +326,8 @@ bool ApplyEverything(std::wstring& error)
         return false;
     }
     if (!SyncBackgroundImage(error))
+        return false;
+    if (!WriteRuntimeConfig(dir, error))
         return false;
     return InjectIntoStartHost(dllPath, error);
 }
