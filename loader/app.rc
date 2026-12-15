@@ -1,6 +1,7 @@
 #pragma code_page(65001)
 #include "resource.h"
 
+IDI_APP ICON "app.ico"
 IDR_TAP RCDATA "StartGlassTap.dll"
 
 1 VERSIONINFO

@@ -1129,12 +1129,19 @@ bool RunGui(HINSTANCE instance)
     INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_BAR_CLASSES | ICC_STANDARD_CLASSES };
     InitCommonControlsEx(&icc);
 
+    HICON icon = reinterpret_cast<HICON>(LoadImageW(instance, MAKEINTRESOURCEW(IDI_APP), IMAGE_ICON,
+        GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR));
+    HICON iconSmall = reinterpret_cast<HICON>(LoadImageW(instance, MAKEINTRESOURCEW(IDI_APP), IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
+
     WNDCLASSEXW wc = {};
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = WndProc;
     wc.hInstance = instance;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hbrBackground = GetSysColorBrush(COLOR_BTNFACE);
+    wc.hIcon = icon;
+    wc.hIconSm = iconSmall;
     wc.lpszClassName = L"StartGlassMainWindow";
     if (!RegisterClassExW(&wc))
         return false;
@@ -1155,6 +1162,10 @@ bool RunGui(HINSTANCE instance)
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
+    if (icon)
+        DestroyIcon(icon);
+    if (iconSmall)
+        DestroyIcon(iconSmall);
     return true;
 }
 
