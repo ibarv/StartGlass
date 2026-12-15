@@ -9,6 +9,7 @@ Windows 10（全屏开始屏幕）自定义背景图与透明度工具，单个 
 - 调节磁贴底板（`Rectangle#Background`）背景不透明度（0–100，0 = 只剩图标与文字）
 - 调节分组/文件夹底板（`EdpGroupPlate`）不透明度（0–100）
 - 图形界面默认英文，可通过右上角 `中文 / English` 按钮即时切换并记住选择；命令行同样默认英文（`--lang zh` 可切中文）
+- 支持开机自动应用：勾选“Apply automatically at sign-in / 开机自动应用”或运行 `StartGlass.exe --auto` 后，会安装一个后台守护进程（复制到 `%LOCALAPPDATA%\StartGlass\StartGlass.exe` 并写入 `HKCU\...\Run`），登录后检测到开始菜单宿主启动即自动注入并同步配置；`--no-auto` 可关闭。
 - 命令行参数
 
 ## 用法
@@ -47,6 +48,7 @@ Windows 10（全屏开始屏幕）自定义背景图与透明度工具，单个 
 | `TileOpacity` | DWORD | 0–100，磁贴底板不透明度（默认 100） |
 | `GroupPlateOpacity` | DWORD | 0–100，分组/文件夹底板不透明度（默认 100） |
 | `Language` | REG_SZ | 界面语言：`en`（默认，英文）或 `zh`（中文） |
+| `AutoStart` | DWORD | 1 = 已开启开机自动应用，0 / 不存在 = 关闭 |
 
 注意：开始菜单宿主是 AppContainer 进程，无法读取 `HKCU\Software\StartGlass`。加载器会在注入前把
 `BackgroundOpacity`、`TileOpacity`、`GroupPlateOpacity` 写入宿主包临时目录的 `startglass-config.dat`，

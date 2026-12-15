@@ -11,6 +11,7 @@
 #include <shellapi.h>
 #include <sddl.h>
 #include <tlhelp32.h>
+#include <psapi.h>
 
 #include <cstdio>
 #include <string>
@@ -19,6 +20,7 @@
 #include "resource.h"
 
 #pragma comment(lib, "comctl32.lib")
+#pragma comment(lib, "psapi.lib")
 #pragma comment(linker, "\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 
 namespace {
@@ -30,6 +32,11 @@ const wchar_t* const kBgCacheName = L"\\startglass-bg.img";
 const wchar_t* const kTapDllName = L"\\StartGlassTap.dll";
 const wchar_t* const kConfigName = L"\\startglass-config.dat";
 constexpr DWORD kConfigMagic = 0x534C4753; // 'SGLS'
+const wchar_t* const kRunKeyPath = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const wchar_t* const kRunValueName = L"StartGlass";
+const wchar_t* const kInjectMutexName = L"Local\\StartGlassInject";
+const wchar_t* const kWatchMutexName = L"Local\\StartGlassWatcher";
+const wchar_t* const kWatchStopEventName = L"Local\\StartGlassWatcherStop";
 
 struct RuntimeConfig
 {
@@ -252,8 +259,82 @@ bool WriteRuntimeConfig(const std::wstring& dir, std::wstring& error)
     return true;
 }
 
+struct MutexGuard
+{
+    HANDLE handle = nullptr;
+    explicit MutexGuard(const wchar_t* name)
+    {
+        handle = CreateMutexW(nullptr, FALSE, name);
+        if (handle)
+            WaitForSingleObject(handle, INFINITE);
+    }
+    ~MutexGuard()
+    {
+        if (handle)
+        {
+            ReleaseMutex(handle);
+            CloseHandle(handle);
+        }
+    }
+};
+
+bool TryInject(const std::wstring& dllPath, DWORD pid, std::wstring& error)
+{
+    HMODULE xaml = LoadLibraryExW(L"Windows.UI.Xaml.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!xaml)
+    {
+        error = L"加载 Windows.UI.Xaml.dll 失败";
+        return false;
+    }
+    using InitializeXamlDiagnosticsExFn = HRESULT(WINAPI*)(LPCWSTR endPointName, DWORD pid, LPCWSTR dllXamlDiagnostics,
+        LPCWSTR tapDllName, CLSID tapClsid, LPCWSTR initializationData);
+    auto initialize = reinterpret_cast<InitializeXamlDiagnosticsExFn>(GetProcAddress(xaml, "InitializeXamlDiagnosticsEx"));
+    if (!initialize)
+    {
+        error = L"找不到 InitializeXamlDiagnosticsEx";
+        return false;
+    }
+    HRESULT hr = initialize(L"VisualDiagConnection1", pid, nullptr, dllPath.c_str(), kTapClsid, L"");
+    if (FAILED(hr))
+    {
+        wchar_t buffer[64] = {};
+        swprintf_s(buffer, L"0x%08X", static_cast<unsigned int>(hr));
+        error = std::wstring(L"注入失败，HRESULT ") + buffer;
+        return false;
+    }
+    return true;
+}
+
+bool IsTapLoaded(DWORD pid)
+{
+    bool loaded = false;
+    HANDLE process = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid);
+    if (process)
+    {
+        HMODULE modules[1024] = {};
+        DWORD needed = 0;
+        if (EnumProcessModules(process, modules, sizeof(modules), &needed))
+        {
+            const DWORD count = needed / sizeof(HMODULE) < 1024 ? needed / sizeof(HMODULE) : 1024;
+            for (DWORD i = 0; i < count; ++i)
+            {
+                wchar_t moduleName[MAX_PATH] = {};
+                if (GetModuleBaseNameW(process, modules[i], moduleName, MAX_PATH) &&
+                    _wcsicmp(moduleName, L"StartGlassTap.dll") == 0)
+                {
+                    loaded = true;
+                    break;
+                }
+            }
+        }
+        CloseHandle(process);
+    }
+    return loaded;
+}
+
 bool InjectIntoStartHost(const std::wstring& dllPath, std::wstring& error)
 {
+    MutexGuard injectLock(kInjectMutexName);
     KillStartHost();
     Sleep(500);
 
@@ -283,29 +364,7 @@ bool InjectIntoStartHost(const std::wstring& dllPath, std::wstring& error)
     keybd_event(VK_ESCAPE, 0, KEYEVENTF_KEYUP, 0);
     Sleep(800);
 
-    HMODULE xaml = LoadLibraryExW(L"Windows.UI.Xaml.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (!xaml)
-    {
-        error = L"加载 Windows.UI.Xaml.dll 失败";
-        return false;
-    }
-    using InitializeXamlDiagnosticsExFn = HRESULT(WINAPI*)(LPCWSTR endPointName, DWORD pid, LPCWSTR dllXamlDiagnostics,
-        LPCWSTR tapDllName, CLSID tapClsid, LPCWSTR initializationData);
-    auto initialize = reinterpret_cast<InitializeXamlDiagnosticsExFn>(GetProcAddress(xaml, "InitializeXamlDiagnosticsEx"));
-    if (!initialize)
-    {
-        error = L"找不到 InitializeXamlDiagnosticsEx";
-        return false;
-    }
-    HRESULT hr = initialize(L"VisualDiagConnection1", pid, nullptr, dllPath.c_str(), kTapClsid, L"");
-    if (FAILED(hr))
-    {
-        wchar_t buffer[64] = {};
-        swprintf_s(buffer, L"0x%08X", static_cast<unsigned int>(hr));
-        error = std::wstring(L"注入失败，HRESULT ") + buffer;
-        return false;
-    }
-    return true;
+    return TryInject(dllPath, pid, error);
 }
 
 bool ApplyEverything(std::wstring& error)
@@ -330,6 +389,237 @@ bool ApplyEverything(std::wstring& error)
     if (!WriteRuntimeConfig(dir, error))
         return false;
     return InjectIntoStartHost(dllPath, error);
+}
+
+// ---------------------------------------------------------------------------
+// Background watcher (auto-start at sign-in) and auto-start installation
+// ---------------------------------------------------------------------------
+
+bool EnsureWatcherFiles(std::wstring& dllPath)
+{
+    std::wstring dir = PackageTempDir();
+    if (dir.empty())
+        return false;
+    dllPath = dir + kTapDllName;
+    if (!ExtractTapDll(dllPath))
+    {
+        // The DLL may be loaded by the running host; use the existing copy if present.
+        if (GetFileAttributesW(dllPath.c_str()) == INVALID_FILE_ATTRIBUTES)
+            return false;
+    }
+    std::wstring error;
+    SyncBackgroundImage(error);
+    WriteRuntimeConfig(dir, error);
+    return true;
+}
+
+int RunWatcher()
+{
+    HANDLE watchMutex = CreateMutexW(nullptr, TRUE, kWatchMutexName);
+    if (watchMutex && GetLastError() == ERROR_ALREADY_EXISTS)
+    {
+        CloseHandle(watchMutex);
+        return 0;
+    }
+    HANDLE stopEvent = CreateEventW(nullptr, TRUE, FALSE, kWatchStopEventName);
+    if (RegReadDword(L"AutoStart", 0) != 1)
+    {
+        if (stopEvent) CloseHandle(stopEvent);
+        if (watchMutex) { ReleaseMutex(watchMutex); CloseHandle(watchMutex); }
+        return 0;
+    }
+
+    std::wstring dllPath;
+    EnsureWatcherFiles(dllPath);
+
+    DWORD trackedPid = 0;
+    bool injected = false;
+    ULONGLONG lastSync = 0;
+    std::wstring lastImage = RegReadString(L"BackgroundImage");
+    DWORD lastOverlay = RegReadDword(L"BackgroundOpacity", 0);
+    DWORD lastTile = RegReadDword(L"TileOpacity", 100);
+    DWORD lastGroup = RegReadDword(L"GroupPlateOpacity", 100);
+
+    for (;;)
+    {
+        if (stopEvent && WaitForSingleObject(stopEvent, 0) == WAIT_OBJECT_0)
+            break;
+        if (RegReadDword(L"AutoStart", 0) != 1)
+            break;
+
+        ULONGLONG now = GetTickCount64();
+        if (now - lastSync > 1500)
+        {
+            lastSync = now;
+            std::wstring image = RegReadString(L"BackgroundImage");
+            DWORD overlay = RegReadDword(L"BackgroundOpacity", 0);
+            DWORD tile = RegReadDword(L"TileOpacity", 100);
+            DWORD group = RegReadDword(L"GroupPlateOpacity", 100);
+            if (image != lastImage || overlay != lastOverlay || tile != lastTile || group != lastGroup)
+            {
+                lastImage = image;
+                lastOverlay = overlay;
+                lastTile = tile;
+                lastGroup = group;
+                EnsureWatcherFiles(dllPath);
+            }
+        }
+
+        DWORD pid = FindProcessId(kHostExe);
+        if (!pid)
+        {
+            trackedPid = 0;
+            injected = false;
+            Sleep(120);
+            continue;
+        }
+        if (pid != trackedPid)
+        {
+            trackedPid = pid;
+            injected = false;
+            EnsureWatcherFiles(dllPath);
+        }
+
+        if (!injected)
+        {
+            if (IsTapLoaded(pid))
+            {
+                injected = true;
+            }
+            else
+            {
+                MutexGuard injectLock(kInjectMutexName);
+                bool loadedNow = IsTapLoaded(pid);
+                if (!loadedNow)
+                {
+                    std::wstring error;
+                    if (TryInject(dllPath, pid, error))
+                        loadedNow = true;
+                }
+                if (loadedNow)
+                    injected = true;
+            }
+            if (!injected)
+                Sleep(60);
+        }
+        else
+        {
+            Sleep(300);
+        }
+    }
+
+    if (stopEvent)
+        CloseHandle(stopEvent);
+    if (watchMutex)
+    {
+        ReleaseMutex(watchMutex);
+        CloseHandle(watchMutex);
+    }
+    return 0;
+}
+
+std::wstring SelfExePath()
+{
+    wchar_t buffer[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, buffer, MAX_PATH);
+    return buffer;
+}
+
+std::wstring AutoStartDir()
+{
+    wchar_t localAppData[MAX_PATH] = {};
+    if (GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH) == 0)
+        return L"";
+    return std::wstring(localAppData) + L"\\StartGlass";
+}
+
+bool InstallAutoStart(std::wstring& error)
+{
+    std::wstring dir = AutoStartDir();
+    if (dir.empty())
+    {
+        error = L"找不到本地应用数据目录";
+        return false;
+    }
+    CreateDirectoryW(dir.c_str(), nullptr);
+    std::wstring target = dir + L"\\StartGlass.exe";
+
+    // Stop any previous watcher instance before replacing its executable.
+    HANDLE stopEvent = OpenEventW(EVENT_MODIFY_STATE, FALSE, kWatchStopEventName);
+    if (stopEvent)
+    {
+        SetEvent(stopEvent);
+        CloseHandle(stopEvent);
+        Sleep(400);
+    }
+
+    std::wstring self = SelfExePath();
+    if (_wcsicmp(self.c_str(), target.c_str()) != 0)
+    {
+        if (!CopyFileW(self.c_str(), target.c_str(), FALSE))
+        {
+            error = L"复制 StartGlass.exe 失败，错误码 " + std::to_wstring(GetLastError());
+            return false;
+        }
+    }
+
+    std::wstring command = L"\"" + target + L"\" --watch";
+    HKEY key = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, kRunKeyPath, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr) != ERROR_SUCCESS)
+    {
+        error = L"无法写入开机启动项";
+        return false;
+    }
+    LSTATUS status = RegSetValueExW(key, kRunValueName, 0, REG_SZ,
+        reinterpret_cast<const BYTE*>(command.c_str()), static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t)));
+    RegCloseKey(key);
+    if (status != ERROR_SUCCESS)
+    {
+        error = L"无法写入开机启动项";
+        return false;
+    }
+    if (!RegWriteDword(L"AutoStart", 1))
+    {
+        error = L"无法保存自动启动设置";
+        return false;
+    }
+
+    HANDLE resetEvent = CreateEventW(nullptr, TRUE, FALSE, kWatchStopEventName);
+    if (resetEvent)
+    {
+        ResetEvent(resetEvent);
+        CloseHandle(resetEvent);
+    }
+
+    STARTUPINFOW si = {};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi = {};
+    std::wstring mutableCommand = command;
+    if (!CreateProcessW(target.c_str(), mutableCommand.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi))
+    {
+        error = L"启动后台守护进程失败，错误码 " + std::to_wstring(GetLastError());
+        return false;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return true;
+}
+
+void RemoveAutoStart()
+{
+    RegWriteDword(L"AutoStart", 0);
+    HANDLE stopEvent = OpenEventW(EVENT_MODIFY_STATE, FALSE, kWatchStopEventName);
+    if (stopEvent)
+    {
+        SetEvent(stopEvent);
+        CloseHandle(stopEvent);
+    }
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kRunKeyPath, 0, KEY_SET_VALUE, &key) == ERROR_SUCCESS)
+    {
+        RegDeleteValueW(key, kRunValueName);
+        RegCloseKey(key);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -376,6 +666,7 @@ struct GuiState
     HWND valTile = nullptr;
     HWND valGroup = nullptr;
     HWND btnApply = nullptr;
+    HWND chkAuto = nullptr;
     HWND status = nullptr;
     bool chinese = false;
     std::wstring dllPath;
@@ -401,6 +692,7 @@ void ApplyLanguage(HWND hwnd)
     SetWindowTextW(g_ui.btnBrowse, Tr(L"Browse...", L"浏览..."));
     SetWindowTextW(g_ui.btnApply, Tr(L"Apply && Inject", L"应用并注入"));
     SetWindowTextW(g_ui.btnLang, Tr(L"中文", L"English"));
+    SetWindowTextW(g_ui.chkAuto, Tr(L"Apply automatically at sign-in (background watcher)", L"开机自动应用（后台自动注入）"));
     SetWindowTextW(g_ui.status, Tr(L"Tip: run this program again after each reboot; click \"Apply & Inject\" after changing values.",
         L"提示：每次重启电脑后需要重新运行本程序；修改数值后需点“应用并注入”。"));
 }
@@ -515,8 +807,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
         g_ui.valGroup = MakeControl(0, L"Static", L"100", 0, 574, 172, 36, 22, IDC_VAL_GROUP);
 
         g_ui.btnApply = MakeControl(0, L"Button", L"Apply && Inject", buttonStyle, 16, 232, 140, 34, IDC_BTN_APPLY);
-        g_ui.status = MakeControl(0, L"Static", L"", 0, 172, 240, 380, 40, IDC_STATIC_STATUS);
-        g_ui.btnLang = MakeControl(0, L"Button", L"中文", buttonStyle, 566, 232, 80, 34, IDC_BTN_LANG);
+        g_ui.status = MakeControl(0, L"Static", L"", 0, 172, 236, 376, 36, IDC_STATIC_STATUS);
+        g_ui.btnLang = MakeControl(0, L"Button", L"中文", buttonStyle, 558, 232, 86, 34, IDC_BTN_LANG);
+        g_ui.chkAuto = MakeControl(0, L"Button", L"", WS_TABSTOP | BS_AUTOCHECKBOX, 16, 278, 460, 24, IDC_CHK_AUTO);
+        if (RegReadDword(L"AutoStart", 0) == 1)
+            SendMessageW(g_ui.chkAuto, BM_SETCHECK, BST_CHECKED, 0);
 
         ApplyLanguage(hwnd);
 
@@ -556,6 +851,32 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
             RegWriteString(L"Language", g_ui.chinese ? L"zh" : L"en");
             ApplyLanguage(hwnd);
             return 0;
+        case IDC_CHK_AUTO:
+            if (HIWORD(wParam) == BN_CLICKED)
+            {
+                bool enable = SendMessageW(g_ui.chkAuto, BM_GETCHECK, 0, 0) == BST_CHECKED;
+                if (enable)
+                {
+                    std::wstring error;
+                    if (!InstallAutoStart(error))
+                    {
+                        SendMessageW(g_ui.chkAuto, BM_SETCHECK, BST_UNCHECKED, 0);
+                        MessageBoxW(hwnd, (std::wstring(Tr(L"Failed to enable auto-start: ", L"开启开机自动应用失败：")) + error).c_str(),
+                            L"StartGlass", MB_ICONERROR);
+                    }
+                    else
+                    {
+                        SetWindowTextW(g_ui.status, Tr(L"Auto-start enabled: StartGlass will apply automatically at sign-in.",
+                            L"已开启开机自动应用：登录后会自动注入并应用设置。"));
+                    }
+                }
+                else
+                {
+                    RemoveAutoStart();
+                    SetWindowTextW(g_ui.status, Tr(L"Auto-start disabled.", L"已关闭开机自动应用。"));
+                }
+            }
+            return 0;
         }
         return 0;
     case WM_CTLCOLORSTATIC:
@@ -590,7 +911,7 @@ bool RunGui(HINSTANCE instance)
         return false;
 
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-    RECT rect = { 0, 0, 640, 300 };
+    RECT rect = { 0, 0, 660, 316 };
     AdjustWindowRect(&rect, style, FALSE);
     HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"StartGlass", style,
         CW_USEDEFAULT, CW_USEDEFAULT, rect.right - rect.left, rect.bottom - rect.top, nullptr, nullptr, instance, nullptr);
@@ -640,6 +961,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
         LocalFree(argv);
     }
 
+    for (const auto& arg : args)
+    {
+        if (arg == L"--watch")
+            return RunWatcher();
+    }
     bool forceGui = false;
     bool cliMode = false;
     bool chineseCli = false;
@@ -660,6 +986,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     bool hasImage = false;
     DWORD overlay = 0, tile = 100, group = 100;
     bool hasOverlay = false, hasTile = false, hasGroup = false;
+    bool hasAuto = false, hasNoAuto = false;
     std::wstring parseError;
 
     for (size_t i = 0; i < args.size(); ++i)
@@ -677,6 +1004,16 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
         if (arg == L"--gui")
         {
             forceGui = true;
+        }
+        else if (arg == L"--auto")
+        {
+            hasAuto = true;
+            cliMode = true;
+        }
+        else if (arg == L"--no-auto")
+        {
+            hasNoAuto = true;
+            cliMode = true;
         }
         else if (arg == L"--lang" || arg == L"-l")
         {
@@ -743,13 +1080,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     }
 
     bool hasAnyApply = hasImage || hasOverlay || hasTile || hasGroup;
-    if (!hasAnyApply)
+    if (!hasAnyApply && !hasAuto && !hasNoAuto)
     {
         ConsolePrint(Cli(L"StartGlass - Start Screen Background & Opacity Tool", L"StartGlass - 开始屏幕背景与透明度工具"));
-        ConsolePrint(Cli(L"Usage: StartGlass.exe [--lang en|zh] [--image <path>] [--overlay <0-100>] [--tile <0-100>] [--group <0-100>]",
-            L"用法：StartGlass.exe [--lang en|zh] [--image <图片路径>] [--overlay <0-100>] [--tile <0-100>] [--group <0-100>]"));
+        ConsolePrint(Cli(L"Usage: StartGlass.exe [--lang en|zh] [--image <path>] [--overlay <0-100>] [--tile <0-100>] [--group <0-100>] [--auto|--no-auto]",
+            L"用法：StartGlass.exe [--lang en|zh] [--image <图片路径>] [--overlay <0-100>] [--tile <0-100>] [--group <0-100>] [--auto|--no-auto]"));
         ConsolePrint(Cli(L"Run without arguments to open the graphical interface (English by default).",
             L"不带参数运行会打开图形界面（默认英文）。"));
+        ConsolePrint(Cli(L"--auto installs a background watcher that applies the settings automatically after every sign-in.",
+            L"--auto 安装后台守护，登录后自动注入并应用当前设置。"));
         return 0;
     }
 
@@ -763,12 +1102,29 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     if (hasGroup && !RegWriteDword(L"GroupPlateOpacity", group)) { ConsolePrint(Cli(L"StartGlass: failed to write registry", L"StartGlass: 写入注册表失败")); return 1; }
 
     std::wstring error;
-    if (!ApplyEverything(error))
+    if (hasAnyApply && !ApplyEverything(error))
     {
         ConsolePrint(std::wstring(Cli(L"StartGlass: failed - ", L"StartGlass: 失败 - ")) + error);
         return 1;
     }
-    ConsolePrint(Cli(L"StartGlass: applied and injected. Press the Win key to view the Start screen.",
-        L"StartGlass: 已应用并注入。请按 Win 键查看开始屏幕效果。"));
+    if (hasAnyApply)
+    {
+        ConsolePrint(Cli(L"StartGlass: applied and injected. Press the Win key to view the Start screen.",
+            L"StartGlass: 已应用并注入。请按 Win 键查看开始屏幕效果。"));
+    }
+    if (hasAuto)
+    {
+        if (!InstallAutoStart(error))
+        {
+            ConsolePrint(std::wstring(Cli(L"StartGlass: failed to enable auto-start - ", L"StartGlass: 开启自动应用失败 - ")) + error);
+            return 1;
+        }
+        ConsolePrint(Cli(L"StartGlass: auto-start enabled.", L"StartGlass: 已开启开机自动应用。"));
+    }
+    if (hasNoAuto)
+    {
+        RemoveAutoStart();
+        ConsolePrint(Cli(L"StartGlass: auto-start disabled.", L"StartGlass: 已关闭开机自动应用。"));
+    }
     return 0;
 }
