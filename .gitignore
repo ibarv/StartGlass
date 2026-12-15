@@ -1,0 +1,7 @@
+packages/
+**/x64/
+**/Win32/
+.vs/
+*.user
+*.aps
+loader/StartGlassTap.dll

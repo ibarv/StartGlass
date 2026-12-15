@@ -1,0 +1,666 @@
+// StartGlass.exe
+// Single-file Windows 10 fullscreen Start background / tile opacity customizer.
+// Embeds StartGlassTap.dll (RCDATA IDR_TAP), extracts it to the Start host package temp folder,
+// caches the background image there, and injects the DLL through XAML Diagnostics.
+
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <commctrl.h>
+#include <commdlg.h>
+#include <shellapi.h>
+#include <sddl.h>
+#include <tlhelp32.h>
+
+#include <cstdio>
+#include <string>
+#include <vector>
+
+#include "resource.h"
+
+#pragma comment(lib, "comctl32.lib")
+#pragma comment(linker, "\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
+
+namespace {
+
+const GUID kTapClsid = { 0x7a0d4e2c, 0x9b3f, 0x4d61, { 0x8e, 0x52, 0x3f, 0x1c, 0x6a, 0x9b, 0x0d, 0x77 } };
+const wchar_t* const kRegPath = L"Software\\StartGlass";
+const wchar_t* const kHostExe = L"StartMenuExperienceHost.exe";
+const wchar_t* const kBgCacheName = L"\\startglass-bg.img";
+const wchar_t* const kTapDllName = L"\\StartGlassTap.dll";
+
+enum ControlId : int
+{
+    IDC_EDIT_IMAGE = 1001,
+    IDC_BTN_BROWSE = 1002,
+    IDC_SLIDER_OVERLAY = 1010,
+    IDC_SLIDER_TILE = 1011,
+    IDC_SLIDER_GROUP = 1012,
+    IDC_VAL_OVERLAY = 1020,
+    IDC_VAL_TILE = 1021,
+    IDC_VAL_GROUP = 1022,
+    IDC_BTN_APPLY = 1030,
+    IDC_STATIC_STATUS = 1040,
+};
+
+// ---------------------------------------------------------------------------
+// Registry helpers
+// ---------------------------------------------------------------------------
+
+DWORD RegReadDword(const wchar_t* name, DWORD fallback)
+{
+    DWORD value = fallback;
+    DWORD size = sizeof(value);
+    if (RegGetValueW(HKEY_CURRENT_USER, kRegPath, name, RRF_RT_REG_DWORD, nullptr, &value, &size) != ERROR_SUCCESS)
+        return fallback;
+    return value > 100 ? 100 : value;
+}
+
+std::wstring RegReadString(const wchar_t* name)
+{
+    DWORD size = 0;
+    if (RegGetValueW(HKEY_CURRENT_USER, kRegPath, name, RRF_RT_REG_SZ, nullptr, nullptr, &size) != ERROR_SUCCESS || size == 0)
+        return L"";
+    std::wstring buffer(size / sizeof(wchar_t), L'\0');
+    if (RegGetValueW(HKEY_CURRENT_USER, kRegPath, name, RRF_RT_REG_SZ, nullptr, &buffer[0], &size) != ERROR_SUCCESS)
+        return L"";
+    buffer.resize(wcslen(buffer.c_str()));
+    return buffer;
+}
+
+bool RegWriteDword(const wchar_t* name, DWORD value)
+{
+    HKEY key = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, kRegPath, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr) != ERROR_SUCCESS)
+        return false;
+    LSTATUS status = RegSetValueExW(key, name, 0, REG_DWORD, reinterpret_cast<const BYTE*>(&value), sizeof(value));
+    RegCloseKey(key);
+    return status == ERROR_SUCCESS;
+}
+
+bool RegWriteString(const wchar_t* name, const std::wstring& value)
+{
+    HKEY key = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, kRegPath, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr) != ERROR_SUCCESS)
+        return false;
+    LSTATUS status = RegSetValueExW(key, name, 0, REG_SZ, reinterpret_cast<const BYTE*>(value.c_str()),
+        static_cast<DWORD>((value.size() + 1) * sizeof(wchar_t)));
+    RegCloseKey(key);
+    return status == ERROR_SUCCESS;
+}
+
+// ---------------------------------------------------------------------------
+// Filesystem / process / injection helpers
+// ---------------------------------------------------------------------------
+
+std::wstring PackageTempDir()
+{
+    wchar_t localAppData[MAX_PATH] = {};
+    if (GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH) == 0)
+        return L"";
+    std::wstring base = localAppData;
+    base += L"\\Packages\\Microsoft.Windows.StartMenuExperienceHost_cw5n1h2txyewy";
+    CreateDirectoryW(base.c_str(), nullptr);
+    base += L"\\AC";
+    CreateDirectoryW(base.c_str(), nullptr);
+    base += L"\\Temp";
+    CreateDirectoryW(base.c_str(), nullptr);
+    return base;
+}
+
+void GrantReadToAppPackages(const std::wstring& path)
+{
+    // Allow AppContainer processes (the Start host) to read the file.
+    const wchar_t* sddl = L"D:AI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;BU)(A;OICI;0x1200a9;;;AC)(A;OICI;0x1200a9;;;S-1-15-2-2)";
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    if (ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sd, nullptr))
+    {
+        SetFileSecurityW(path.c_str(), DACL_SECURITY_INFORMATION, sd);
+        LocalFree(sd);
+    }
+}
+
+DWORD FindProcessId(const wchar_t* exeName)
+{
+    DWORD pid = 0;
+    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE)
+        return 0;
+    PROCESSENTRY32W entry = {};
+    entry.dwSize = sizeof(entry);
+    if (Process32FirstW(snapshot, &entry))
+    {
+        do
+        {
+            if (_wcsicmp(entry.szExeFile, exeName) == 0)
+            {
+                pid = entry.th32ProcessID;
+                break;
+            }
+        } while (Process32NextW(snapshot, &entry));
+    }
+    CloseHandle(snapshot);
+    return pid;
+}
+
+void KillStartHost()
+{
+    for (int attempt = 0; attempt < 20; ++attempt)
+    {
+        DWORD pid = FindProcessId(kHostExe);
+        if (!pid)
+            break;
+        HANDLE process = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
+        if (!process)
+            break;
+        TerminateProcess(process, 1);
+        WaitForSingleObject(process, 3000);
+        CloseHandle(process);
+        Sleep(200);
+    }
+}
+
+bool ExtractTapDll(const std::wstring& destPath)
+{
+    HRSRC resource = FindResourceW(nullptr, MAKEINTRESOURCEW(IDR_TAP), RT_RCDATA);
+    if (!resource)
+        return false;
+    DWORD size = SizeofResource(nullptr, resource);
+    HGLOBAL loaded = LoadResource(nullptr, resource);
+    if (!loaded || size == 0)
+        return false;
+    const void* data = LockResource(loaded);
+    if (!data)
+        return false;
+    HANDLE file = CreateFileW(destPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+        return false;
+    DWORD written = 0;
+    BOOL ok = WriteFile(file, data, size, &written, nullptr);
+    CloseHandle(file);
+    if (!ok || written != size)
+        return false;
+    GrantReadToAppPackages(destPath);
+    return true;
+}
+
+bool SyncBackgroundImage(std::wstring& error)
+{
+    std::wstring source = RegReadString(L"BackgroundImage");
+    std::wstring dir = PackageTempDir();
+    if (dir.empty())
+    {
+        error = L"找不到本地应用数据目录";
+        return false;
+    }
+    std::wstring dest = dir + kBgCacheName;
+    if (source.empty())
+    {
+        DeleteFileW(dest.c_str());
+        return true;
+    }
+    if (GetFileAttributesW(source.c_str()) == INVALID_FILE_ATTRIBUTES)
+    {
+        error = L"找不到背景图片：" + source;
+        return false;
+    }
+    if (!CopyFileW(source.c_str(), dest.c_str(), FALSE))
+    {
+        error = L"复制背景图片失败，错误码 " + std::to_wstring(GetLastError());
+        return false;
+    }
+    GrantReadToAppPackages(dest);
+    return true;
+}
+
+bool InjectIntoStartHost(const std::wstring& dllPath, std::wstring& error)
+{
+    KillStartHost();
+    Sleep(500);
+
+    // Open the Start menu once via Ctrl+Esc so a fresh host process is started.
+    keybd_event(VK_CONTROL, 0, 0, 0);
+    keybd_event(VK_ESCAPE, 0, 0, 0);
+    keybd_event(VK_ESCAPE, 0, KEYEVENTF_KEYUP, 0);
+    keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0);
+
+    DWORD pid = 0;
+    for (int i = 0; i < 60; ++i)
+    {
+        Sleep(150);
+        pid = FindProcessId(kHostExe);
+        if (pid)
+            break;
+    }
+    if (!pid)
+    {
+        error = L"无法启动开始菜单宿主进程";
+        return false;
+    }
+    Sleep(1500);
+
+    // Close the Start menu again; the host process stays alive.
+    keybd_event(VK_ESCAPE, 0, 0, 0);
+    keybd_event(VK_ESCAPE, 0, KEYEVENTF_KEYUP, 0);
+    Sleep(800);
+
+    HMODULE xaml = LoadLibraryExW(L"Windows.UI.Xaml.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!xaml)
+    {
+        error = L"加载 Windows.UI.Xaml.dll 失败";
+        return false;
+    }
+    using InitializeXamlDiagnosticsExFn = HRESULT(WINAPI*)(LPCWSTR endPointName, DWORD pid, LPCWSTR dllXamlDiagnostics,
+        LPCWSTR tapDllName, CLSID tapClsid, LPCWSTR initializationData);
+    auto initialize = reinterpret_cast<InitializeXamlDiagnosticsExFn>(GetProcAddress(xaml, "InitializeXamlDiagnosticsEx"));
+    if (!initialize)
+    {
+        error = L"找不到 InitializeXamlDiagnosticsEx";
+        return false;
+    }
+    HRESULT hr = initialize(L"VisualDiagConnection1", pid, nullptr, dllPath.c_str(), kTapClsid, L"");
+    if (FAILED(hr))
+    {
+        wchar_t buffer[64] = {};
+        swprintf_s(buffer, L"0x%08X", static_cast<unsigned int>(hr));
+        error = std::wstring(L"注入失败，HRESULT ") + buffer;
+        return false;
+    }
+    return true;
+}
+
+bool ApplyEverything(std::wstring& error)
+{
+    KillStartHost();
+    Sleep(300);
+
+    std::wstring dir = PackageTempDir();
+    if (dir.empty())
+    {
+        error = L"找不到本地应用数据目录";
+        return false;
+    }
+    std::wstring dllPath = dir + kTapDllName;
+    if (!ExtractTapDll(dllPath))
+    {
+        error = L"释放 StartGlassTap.dll 失败，错误码 " + std::to_wstring(GetLastError());
+        return false;
+    }
+    if (!SyncBackgroundImage(error))
+        return false;
+    return InjectIntoStartHost(dllPath, error);
+}
+
+// ---------------------------------------------------------------------------
+// Console output for CLI mode
+// ---------------------------------------------------------------------------
+
+void ConsolePrint(const std::wstring& text)
+{
+    static bool initialized = false;
+    if (!initialized)
+    {
+        initialized = true;
+        if (AttachConsole(ATTACH_PARENT_PROCESS))
+        {
+            FILE* dummy = nullptr;
+            freopen_s(&dummy, "CONOUT$", "w", stdout);
+            freopen_s(&dummy, "CONOUT$", "w", stderr);
+        }
+    }
+    wprintf(L"%ls\n", text.c_str());
+    fflush(stdout);
+}
+
+// ---------------------------------------------------------------------------
+// GUI
+// ---------------------------------------------------------------------------
+
+struct GuiState
+{
+    HINSTANCE instance = nullptr;
+    HWND hwndOwnerPlaceholder = nullptr;
+    HFONT font = nullptr;
+    HWND editImage = nullptr;
+    HWND btnBrowse = nullptr;
+    HWND sliderOverlay = nullptr;
+    HWND sliderTile = nullptr;
+    HWND sliderGroup = nullptr;
+    HWND valOverlay = nullptr;
+    HWND valTile = nullptr;
+    HWND valGroup = nullptr;
+    HWND btnApply = nullptr;
+    HWND status = nullptr;
+    std::wstring dllPath;
+};
+
+GuiState g_ui;
+
+HWND MakeControl(DWORD exStyle, const wchar_t* className, const wchar_t* text, DWORD style, int x, int y, int w, int h, int id)
+{
+    HWND control = CreateWindowExW(exStyle, className, text, style | WS_CHILD | WS_VISIBLE, x, y, w, h,
+        g_ui.hwndOwnerPlaceholder ? g_ui.hwndOwnerPlaceholder : nullptr, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), g_ui.instance, nullptr);
+    if (control && g_ui.font)
+        SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(g_ui.font), TRUE);
+    return control;
+}
+
+void UpdateValueLabel(HWND slider, HWND label)
+{
+    int pos = static_cast<int>(SendMessageW(slider, TBM_GETPOS, 0, 0));
+    SetWindowTextW(label, std::to_wstring(pos).c_str());
+}
+
+void OnBrowse()
+{
+    wchar_t file[MAX_PATH] = {};
+    GetWindowTextW(g_ui.editImage, file, MAX_PATH);
+    OPENFILENAMEW ofn = {};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = g_ui.hwndOwnerPlaceholder;
+    ofn.lpstrFile = file;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrFilter = L"图片文件 (*.jpg;*.jpeg;*.png;*.bmp;*.gif)\0*.jpg;*.jpeg;*.png;*.bmp;*.gif\0所有文件 (*.*)\0*.*\0\0";
+    ofn.nFilterIndex = 1;
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
+    if (GetOpenFileNameW(&ofn))
+        SetWindowTextW(g_ui.editImage, file);
+}
+
+void OnApply()
+{
+    wchar_t image[MAX_PATH] = {};
+    GetWindowTextW(g_ui.editImage, image, MAX_PATH);
+    std::wstring imagePath = image;
+    // Trim spaces.
+    while (!imagePath.empty() && (imagePath.front() == L' ' || imagePath.front() == L'\t'))
+        imagePath.erase(imagePath.begin());
+    while (!imagePath.empty() && (imagePath.back() == L' ' || imagePath.back() == L'\t'))
+        imagePath.pop_back();
+
+    if (!imagePath.empty() && GetFileAttributesW(imagePath.c_str()) == INVALID_FILE_ATTRIBUTES)
+    {
+        MessageBoxW(g_ui.hwndOwnerPlaceholder, L"找不到所选的背景图片，请检查路径。", L"StartGlass", MB_ICONWARNING);
+        return;
+    }
+
+    int overlay = static_cast<int>(SendMessageW(g_ui.sliderOverlay, TBM_GETPOS, 0, 0));
+    int tile = static_cast<int>(SendMessageW(g_ui.sliderTile, TBM_GETPOS, 0, 0));
+    int group = static_cast<int>(SendMessageW(g_ui.sliderGroup, TBM_GETPOS, 0, 0));
+
+    if (!RegWriteString(L"BackgroundImage", imagePath) ||
+        !RegWriteDword(L"BackgroundOpacity", static_cast<DWORD>(overlay)) ||
+        !RegWriteDword(L"TileOpacity", static_cast<DWORD>(tile)) ||
+        !RegWriteDword(L"GroupPlateOpacity", static_cast<DWORD>(group)))
+    {
+        MessageBoxW(g_ui.hwndOwnerPlaceholder, L"写入注册表配置失败。", L"StartGlass", MB_ICONERROR);
+        return;
+    }
+
+    SetWindowTextW(g_ui.status, L"正在应用并注入，请稍候...");
+    UpdateWindow(g_ui.status);
+    EnableWindow(g_ui.btnApply, FALSE);
+
+    std::wstring error;
+    bool ok = ApplyEverything(error);
+    EnableWindow(g_ui.btnApply, TRUE);
+    SetWindowTextW(g_ui.status, ok ? L"已应用并注入。请按 Win 键查看开始屏幕效果。" : (L"失败：" + error).c_str());
+}
+
+LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
+{
+    switch (message)
+    {
+    case WM_CREATE:
+    {
+        g_ui.hwndOwnerPlaceholder = hwnd;
+        NONCLIENTMETRICSW metrics = {};
+        metrics.cbSize = sizeof(metrics);
+        if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0))
+            g_ui.font = CreateFontIndirectW(&metrics.lfMessageFont);
+
+        const DWORD editStyle = WS_TABSTOP | ES_AUTOHSCROLL;
+        const DWORD buttonStyle = WS_TABSTOP | BS_PUSHBUTTON;
+        const DWORD sliderStyle = WS_TABSTOP | TBS_HORZ | TBS_AUTOTICKS;
+
+        MakeControl(0, L"Static", L"背景图片：", 0, 16, 22, 84, 22, 0);
+        g_ui.editImage = MakeControl(WS_EX_CLIENTEDGE, L"Edit", L"", editStyle, 104, 18, 380, 26, IDC_EDIT_IMAGE);
+        g_ui.btnBrowse = MakeControl(0, L"Button", L"浏览...", buttonStyle, 494, 17, 104, 28, IDC_BTN_BROWSE);
+
+        MakeControl(0, L"Static", L"背景与图标之间的遮罩浓度（0 = 无遮罩，100 = 纯灰）：", 0, 16, 68, 380, 22, 0);
+        g_ui.sliderOverlay = MakeControl(0, TRACKBAR_CLASSW, L"", sliderStyle, 396, 60, 170, 34, IDC_SLIDER_OVERLAY);
+        g_ui.valOverlay = MakeControl(0, L"Static", L"0", 0, 574, 68, 36, 22, IDC_VAL_OVERLAY);
+
+        MakeControl(0, L"Static", L"磁贴背景不透明度（0 = 完全透明，100 = 原样）：", 0, 16, 120, 380, 22, 0);
+        g_ui.sliderTile = MakeControl(0, TRACKBAR_CLASSW, L"", sliderStyle, 396, 112, 170, 34, IDC_SLIDER_TILE);
+        g_ui.valTile = MakeControl(0, L"Static", L"100", 0, 574, 120, 36, 22, IDC_VAL_TILE);
+
+        MakeControl(0, L"Static", L"分组/文件夹底板不透明度（0 = 完全透明，100 = 原样）：", 0, 16, 172, 380, 22, 0);
+        g_ui.sliderGroup = MakeControl(0, TRACKBAR_CLASSW, L"", sliderStyle, 396, 164, 170, 34, IDC_SLIDER_GROUP);
+        g_ui.valGroup = MakeControl(0, L"Static", L"100", 0, 574, 172, 36, 22, IDC_VAL_GROUP);
+
+        g_ui.btnApply = MakeControl(0, L"Button", L"应用并注入", buttonStyle, 16, 232, 140, 34, IDC_BTN_APPLY);
+        g_ui.status = MakeControl(0, L"Static", L"提示：每次重启电脑后需要重新运行本程序；修改数值后需点“应用并注入”。", 0, 172, 240, 430, 40, IDC_STATIC_STATUS);
+
+        // Load current configuration.
+        std::wstring image = RegReadString(L"BackgroundImage");
+        SetWindowTextW(g_ui.editImage, image.c_str());
+        struct SliderInit { HWND slider; HWND label; DWORD value; };
+        SliderInit sliders[] = {
+            { g_ui.sliderOverlay, g_ui.valOverlay, RegReadDword(L"BackgroundOpacity", 0) },
+            { g_ui.sliderTile, g_ui.valTile, RegReadDword(L"TileOpacity", 100) },
+            { g_ui.sliderGroup, g_ui.valGroup, RegReadDword(L"GroupPlateOpacity", 100) },
+        };
+        for (auto& s : sliders)
+        {
+            SendMessageW(s.slider, TBM_SETRANGE, TRUE, MAKELONG(0, 100));
+            SendMessageW(s.slider, TBM_SETTICFREQ, 10, 0);
+            SendMessageW(s.slider, TBM_SETPOS, TRUE, static_cast<LPARAM>(s.value));
+            UpdateValueLabel(s.slider, s.label);
+        }
+        return 0;
+    }
+    case WM_HSCROLL:
+    {
+        HWND slider = reinterpret_cast<HWND>(lParam);
+        if (slider == g_ui.sliderOverlay) UpdateValueLabel(g_ui.sliderOverlay, g_ui.valOverlay);
+        else if (slider == g_ui.sliderTile) UpdateValueLabel(g_ui.sliderTile, g_ui.valTile);
+        else if (slider == g_ui.sliderGroup) UpdateValueLabel(g_ui.sliderGroup, g_ui.valGroup);
+        return 0;
+    }
+    case WM_COMMAND:
+        switch (LOWORD(wParam))
+        {
+        case IDC_BTN_BROWSE: OnBrowse(); return 0;
+        case IDC_BTN_APPLY: OnApply(); return 0;
+        }
+        return 0;
+    case WM_CTLCOLORSTATIC:
+        SetBkMode(reinterpret_cast<HDC>(wParam), TRANSPARENT);
+        return reinterpret_cast<LRESULT>(GetSysColorBrush(COLOR_BTNFACE));
+    case WM_DESTROY:
+        if (g_ui.font)
+            DeleteObject(g_ui.font);
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, message, wParam, lParam);
+}
+
+bool RunGui(HINSTANCE instance)
+{
+    g_ui.instance = instance;
+    INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_BAR_CLASSES | ICC_STANDARD_CLASSES };
+    InitCommonControlsEx(&icc);
+
+    WNDCLASSEXW wc = {};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = WndProc;
+    wc.hInstance = instance;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hbrBackground = GetSysColorBrush(COLOR_BTNFACE);
+    wc.lpszClassName = L"StartGlassMainWindow";
+    if (!RegisterClassExW(&wc))
+        return false;
+
+    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    RECT rect = { 0, 0, 640, 300 };
+    AdjustWindowRect(&rect, style, FALSE);
+    HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"StartGlass — 开始屏幕背景与透明度", style,
+        CW_USEDEFAULT, CW_USEDEFAULT, rect.right - rect.left, rect.bottom - rect.top, nullptr, nullptr, instance, nullptr);
+    if (!hwnd)
+        return false;
+    ShowWindow(hwnd, SW_SHOW);
+    UpdateWindow(hwnd);
+
+    MSG msg = {};
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0)
+    {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// CLI
+// ---------------------------------------------------------------------------
+
+bool ParsePercent(const wchar_t* text, DWORD& out)
+{
+    if (!text || !*text)
+        return false;
+    wchar_t* end = nullptr;
+    unsigned long value = wcstoul(text, &end, 10);
+    if (end == text || *end != L'\0')
+        return false;
+    if (value > 100)
+        value = 100;
+    out = static_cast<DWORD>(value);
+    return true;
+}
+
+} // namespace
+
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
+{
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    std::vector<std::wstring> args;
+    if (argv)
+    {
+        for (int i = 1; i < argc; ++i)
+            args.push_back(argv[i]);
+        LocalFree(argv);
+    }
+
+    bool forceGui = false;
+    bool cliMode = false;
+    std::wstring image;
+    bool hasImage = false;
+    DWORD overlay = 0, tile = 100, group = 100;
+    bool hasOverlay = false, hasTile = false, hasGroup = false;
+    std::wstring parseError;
+
+    for (size_t i = 0; i < args.size(); ++i)
+    {
+        const std::wstring& arg = args[i];
+        auto next = [&](const wchar_t* name) -> const wchar_t*
+        {
+            if (i + 1 >= args.size())
+            {
+                parseError = std::wstring(L"参数 ") + name + L" 缺少取值";
+                return nullptr;
+            }
+            return args[++i].c_str();
+        };
+        if (arg == L"--gui")
+        {
+            forceGui = true;
+        }
+        else if (arg == L"--image" || arg == L"-i")
+        {
+            const wchar_t* value = next(L"--image");
+            if (!value) break;
+            image = value;
+            hasImage = true;
+            cliMode = true;
+        }
+        else if (arg == L"--overlay" || arg == L"--opacity" || arg == L"-o")
+        {
+            const wchar_t* value = next(L"--overlay");
+            if (!value) break;
+            if (!ParsePercent(value, overlay))
+            {
+                parseError = L"无效的透明度数值（应为 0-100）";
+                break;
+            }
+            hasOverlay = true;
+            cliMode = true;
+        }
+        else if (arg == L"--tile")
+        {
+            const wchar_t* value = next(L"--tile");
+            if (!value) break;
+            if (!ParsePercent(value, tile))
+            {
+                parseError = L"无效的磁贴透明度数值（应为 0-100）";
+                break;
+            }
+            hasTile = true;
+            cliMode = true;
+        }
+        else if (arg == L"--group")
+        {
+            const wchar_t* value = next(L"--group");
+            if (!value) break;
+            if (!ParsePercent(value, group))
+            {
+                parseError = L"无效的分组底板透明度数值（应为 0-100）";
+                break;
+            }
+            hasGroup = true;
+            cliMode = true;
+        }
+        else if (arg == L"--help" || arg == L"-h" || arg == L"/?")
+        {
+            cliMode = true;
+        }
+    }
+
+    if (forceGui || (!cliMode && parseError.empty()))
+        return RunGui(instance) ? 0 : 1;
+
+    if (!parseError.empty())
+    {
+        ConsolePrint(L"StartGlass: " + parseError);
+        return 1;
+    }
+
+    bool hasAnyApply = hasImage || hasOverlay || hasTile || hasGroup;
+    if (!hasAnyApply)
+    {
+        ConsolePrint(L"StartGlass - 开始屏幕背景与透明度工具");
+        ConsolePrint(L"用法：StartGlass.exe --image <图片路径> --overlay <0-100> --tile <0-100> --group <0-100>");
+        ConsolePrint(L"不带参数运行会打开图形界面。");
+        return 0;
+    }
+
+    if (hasImage && !RegWriteString(L"BackgroundImage", image))
+    {
+        ConsolePrint(L"StartGlass: 写入注册表失败");
+        return 1;
+    }
+    if (hasOverlay && !RegWriteDword(L"BackgroundOpacity", overlay)) { ConsolePrint(L"StartGlass: 写入注册表失败"); return 1; }
+    if (hasTile && !RegWriteDword(L"TileOpacity", tile)) { ConsolePrint(L"StartGlass: 写入注册表失败"); return 1; }
+    if (hasGroup && !RegWriteDword(L"GroupPlateOpacity", group)) { ConsolePrint(L"StartGlass: 写入注册表失败"); return 1; }
+
+    std::wstring error;
+    if (!ApplyEverything(error))
+    {
+        ConsolePrint(L"StartGlass: 失败 - " + error);
+        return 1;
+    }
+    ConsolePrint(L"StartGlass: 已应用并注入。请按 Win 键查看开始屏幕效果。");
+    return 0;
+}

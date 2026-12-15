@@ -1,0 +1,45 @@
+name: Build StartGlass
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Restore NuGet packages
+        run: nuget restore StartGlass.sln -PackagesDirectory packages
+
+      - name: Build StartGlassTap.dll
+        shell: pwsh
+        run: |
+          msbuild tap\StartGlassTap.vcxproj /m /p:Configuration=Release /p:Platform=x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item tap\x64\Release\StartGlassTap.dll loader\StartGlassTap.dll -Force
+
+      - name: Build StartGlass.exe (embeds StartGlassTap.dll)
+        shell: pwsh
+        run: |
+          msbuild loader\StartGlass.vcxproj /m /p:Configuration=Release /p:Platform=x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Collect artifact
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path artifact | Out-Null
+          Copy-Item loader\x64\Release\StartGlass.exe artifact\StartGlass.exe -Force
+          Get-Item artifact\StartGlass.exe | Select-Object FullName, Length
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: StartGlass-exe
+          path: artifact/StartGlass.exe

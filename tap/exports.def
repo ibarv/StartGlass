@@ -1,0 +1,4 @@
+LIBRARY StartGlassTap
+EXPORTS
+DllCanUnloadNow    PRIVATE
+DllGetClassObject  PRIVATE
