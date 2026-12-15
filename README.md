@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/beforeandafter.png" alt="Before and after"></p>
+
 # StartGlass
 
 A single-file Windows 10 tool to customize the fullscreen Start screen background and transparency.
