@@ -68,6 +68,27 @@ DWORD ClampPercent(DWORD value)
     return value > 100 ? 100 : value;
 }
 
+void DebugLog(const std::wstring& line)
+{
+    wchar_t tempDir[MAX_PATH] = {};
+    GetTempPathW(MAX_PATH, tempDir);
+    std::wstring path = std::wstring(tempDir) + L"startglass-debug.log";
+    HANDLE file = CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+        return;
+    std::wstring text = line + L"\r\n";
+    int len = WideCharToMultiByte(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
+    if (len > 0)
+    {
+        std::string utf8(static_cast<size_t>(len), '\0');
+        WideCharToMultiByte(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), utf8.data(), len, nullptr, nullptr);
+        DWORD written = 0;
+        WriteFile(file, utf8.data(), static_cast<DWORD>(utf8.size()), &written, nullptr);
+    }
+    CloseHandle(file);
+}
+
 class GlassWatcher : public implements<GlassWatcher, IVisualTreeServiceCallback2, non_agile>
 {
 public:
@@ -211,10 +232,16 @@ private:
                 auto bmp = sender.as<Imaging::BitmapImage>();
                 const double iw = bmp.PixelWidth();
                 const double ih = bmp.PixelHeight();
+                DebugLog(L"image-opened iw=" + std::to_wstring(iw) + L" ih=" + std::to_wstring(ih) +
+                    L" layerW=" + std::to_wstring(layer.ActualWidth()) + L" layerH=" + std::to_wstring(layer.ActualHeight()));
                 if (iw > 0 && ih > 0)
                 {
                     ApplyDesktopFillViewbox(brush, layer, iw, ih);
                     layer.Loaded([brush, layer, iw, ih](IInspectable const&, RoutedEventArgs const&)
+                    {
+                        ApplyDesktopFillViewbox(brush, layer, iw, ih);
+                    });
+                    layer.SizeChanged([brush, layer, iw, ih](IInspectable const&, SizeChangedEventArgs const&)
                     {
                         ApplyDesktopFillViewbox(brush, layer, iw, ih);
                     });
@@ -248,6 +275,11 @@ private:
         const double dispH = scale * ih;
         const double offX = (w - dispW) / 2.0;
         const double offY = (fullHeight - dispH) / 2.0;
+
+        DebugLog(L"viewbox w=" + std::to_wstring(w) + L" h=" + std::to_wstring(h) + L" fullH=" + std::to_wstring(fullHeight) +
+            L" screen=" + std::to_wstring(screenW) + L"x" + std::to_wstring(screenH) +
+            L" scale=" + std::to_wstring(scale) + L" disp=" + std::to_wstring(dispW) + L"x" + std::to_wstring(dispH) +
+            L" off=" + std::to_wstring(offX) + L"," + std::to_wstring(offY));
 
         brush.Stretch(Stretch::Fill);
         CompositeTransform transform;
