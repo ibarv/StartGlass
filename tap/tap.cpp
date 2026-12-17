@@ -114,6 +114,8 @@ public:
         {
             const std::wstring_view type{ element.Type, SysStringLen(element.Type) };
             const std::wstring_view name{ element.Name, SysStringLen(element.Name) };
+            if (name == L"FallbackFullBleedBackground")
+                DebugLog(L"add FallbackFullBleedBackground");
 
             if (name == L"FallbackFullBleedBackground")
             {
@@ -175,13 +177,20 @@ private:
     static DWORD WINAPI AdviseThread(LPVOID param)
     {
         auto self = static_cast<GlassWatcher*>(param);
+        DebugLog(L"advise thread start");
         try
         {
             auto service = self->m_diag.as<IVisualTreeService3>();
             service->AdviseVisualTreeChange(self);
+            DebugLog(L"advise returned");
+        }
+        catch (const winrt::hresult_error& e)
+        {
+            DebugLog(std::wstring(L"advise error: ") + e.message().c_str());
         }
         catch (...)
         {
+            DebugLog(L"advise unknown error");
         }
         return 0;
     }
@@ -197,6 +206,7 @@ private:
     void ApplyBackgroundImage(const VisualElement& element)
     {
         Border layer = FromHandle<Border>(element.Handle);
+        DebugLog(L"apply-background start");
 
         wchar_t tempDir[MAX_PATH] = {};
         GetTempPathW(MAX_PATH, tempDir);
