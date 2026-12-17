@@ -247,7 +247,7 @@ private:
         image.Source(bitmap);
         canvas.Children().Append(image);
 
-        layer.Background(SolidColorBrush(Colors::Transparent()));
+        layer.Background(SolidColorBrush(Colors::Red()));
         layer.Child(canvas);
         layer.Opacity(1);
 
@@ -284,7 +284,8 @@ private:
 
             DebugLog(L"fit w=" + std::to_wstring(w) + L" h=" + std::to_wstring(h) +
                 L" img=" + std::to_wstring(dispW) + L"x" + std::to_wstring(dispH) +
-                L" off=" + std::to_wstring(offX) + L"," + std::to_wstring(offY));
+                L" off=" + std::to_wstring(offX) + L"," + std::to_wstring(offY) +
+                L" imgActual=" + std::to_wstring(image.ActualWidth()) + L"x" + std::to_wstring(image.ActualHeight()));
         };
 
         bitmap.ImageOpened([state, apply](IInspectable const& sender, RoutedEventArgs const&)
