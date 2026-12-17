@@ -69,27 +69,6 @@ DWORD ClampPercent(DWORD value)
     return value > 100 ? 100 : value;
 }
 
-void DebugLog(const std::wstring& line)
-{
-    wchar_t tempDir[MAX_PATH] = {};
-    GetTempPathW(MAX_PATH, tempDir);
-    std::wstring path = std::wstring(tempDir) + L"startglass-debug.log";
-    HANDLE file = CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE)
-        return;
-    std::wstring text = line + L"\r\n";
-    int len = WideCharToMultiByte(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
-    if (len > 0)
-    {
-        std::string utf8(static_cast<size_t>(len), '\0');
-        WideCharToMultiByte(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), utf8.data(), len, nullptr, nullptr);
-        DWORD written = 0;
-        WriteFile(file, utf8.data(), static_cast<DWORD>(utf8.size()), &written, nullptr);
-    }
-    CloseHandle(file);
-}
-
 class GlassWatcher : public implements<GlassWatcher, IVisualTreeServiceCallback2, non_agile>
 {
 public:
@@ -115,8 +94,6 @@ public:
         {
             const std::wstring_view type{ element.Type, SysStringLen(element.Type) };
             const std::wstring_view name{ element.Name, SysStringLen(element.Name) };
-            if (name == L"FallbackFullBleedBackground")
-                DebugLog(L"add FallbackFullBleedBackground");
 
             if (name == L"FallbackFullBleedBackground")
             {
@@ -178,20 +155,13 @@ private:
     static DWORD WINAPI AdviseThread(LPVOID param)
     {
         auto self = static_cast<GlassWatcher*>(param);
-        DebugLog(L"advise thread start");
         try
         {
             auto service = self->m_diag.as<IVisualTreeService3>();
             service->AdviseVisualTreeChange(self);
-            DebugLog(L"advise returned");
-        }
-        catch (const winrt::hresult_error& e)
-        {
-            DebugLog(std::wstring(L"advise error: ") + e.message().c_str());
         }
         catch (...)
         {
-            DebugLog(L"advise unknown error");
         }
         return 0;
     }
@@ -213,7 +183,6 @@ private:
     void ApplyBackgroundImage(const VisualElement& element)
     {
         Border layer = FromHandle<Border>(element.Handle);
-        DebugLog(L"apply-background start");
 
         wchar_t tempDir[MAX_PATH] = {};
         GetTempPathW(MAX_PATH, tempDir);
@@ -247,7 +216,7 @@ private:
         image.Source(bitmap);
         canvas.Children().Append(image);
 
-        layer.Background(SolidColorBrush(Colors::Red()));
+        layer.Background(SolidColorBrush(Colors::Transparent()));
         layer.Child(canvas);
         layer.Opacity(1);
 
@@ -272,7 +241,7 @@ private:
             const double dispW = scale * iw;
             const double dispH = scale * ih;
             const double offX = (w - dispW) / 2.0;
-            const double offY = (fullHeight - dispH) / 2.0;
+            const double offY = -(dispH - fullHeight) / 3.0;
 
             image.Width(dispW);
             image.Height(dispH);
@@ -281,11 +250,6 @@ private:
             RectangleGeometry clip;
             clip.Rect(Rect(0, 0, w, h));
             canvas.Clip(clip);
-
-            DebugLog(L"fit w=" + std::to_wstring(w) + L" h=" + std::to_wstring(h) +
-                L" img=" + std::to_wstring(dispW) + L"x" + std::to_wstring(dispH) +
-                L" off=" + std::to_wstring(offX) + L"," + std::to_wstring(offY) +
-                L" imgActual=" + std::to_wstring(image.ActualWidth()) + L"x" + std::to_wstring(image.ActualHeight()));
         };
 
         bitmap.ImageOpened([state, apply](IInspectable const& sender, RoutedEventArgs const&)
@@ -295,16 +259,10 @@ private:
                 auto bmp = sender.as<Imaging::BitmapImage>();
                 state->pixelWidth = bmp.PixelWidth();
                 state->pixelHeight = bmp.PixelHeight();
-                DebugLog(L"image-opened iw=" + std::to_wstring(state->pixelWidth) + L" ih=" + std::to_wstring(state->pixelHeight));
                 apply();
-            }
-            catch (const winrt::hresult_error& e)
-            {
-                DebugLog(std::wstring(L"image-opened error: ") + e.message().c_str());
             }
             catch (...)
             {
-                DebugLog(L"image-opened unknown error");
             }
         });
         layer.Loaded([apply](IInspectable const&, RoutedEventArgs const&) { apply(); });
