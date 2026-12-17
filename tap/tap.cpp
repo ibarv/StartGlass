@@ -6,6 +6,7 @@
 
 #include <string>
 #include <utility>
+#include <memory>
 
 using namespace winrt;
 using namespace winrt::Windows::Foundation;
@@ -203,6 +204,12 @@ private:
         return object.as<T>();
     }
 
+    struct ImageFitState
+    {
+        double pixelWidth = 0;
+        double pixelHeight = 0;
+    };
+
     void ApplyBackgroundImage(const VisualElement& element)
     {
         Border layer = FromHandle<Border>(element.Handle);
@@ -231,31 +238,64 @@ private:
 
         Imaging::BitmapImage bitmap;
         bitmap.UriSource(Uri(uri));
-        ImageBrush brush;
-        brush.ImageSource(bitmap);
-        brush.Stretch(Stretch::UniformToFill);
-        brush.Opacity(1.0);
-        bitmap.ImageOpened([brush, layer](IInspectable const& sender, RoutedEventArgs const&)
+
+        Canvas canvas;
+        Image image;
+        image.Stretch(Stretch::Fill);
+        image.HorizontalAlignment(HorizontalAlignment::Left);
+        image.VerticalAlignment(VerticalAlignment::Top);
+        image.Source(bitmap);
+        canvas.Children().Append(image);
+
+        layer.Background(SolidColorBrush(Colors::Transparent()));
+        layer.Child(canvas);
+        layer.Opacity(1);
+
+        auto state = std::make_shared<ImageFitState>();
+        auto apply = [layer, image, canvas, state]()
+        {
+            const double w = layer.ActualWidth();
+            const double h = layer.ActualHeight();
+            const double iw = state->pixelWidth;
+            const double ih = state->pixelHeight;
+            const int screenW = GetSystemMetrics(SM_CXSCREEN);
+            const int screenH = GetSystemMetrics(SM_CYSCREEN);
+            if (iw <= 0 || ih <= 0 || w <= 0 || h <= 0 || screenW <= 0 || screenH <= 0)
+                return;
+
+            // Replicate the desktop "Fill" layout over the full screen (uniform scale, centered),
+            // then show the part of that image visible above the taskbar.
+            const double fullHeight = double(screenH) * w / double(screenW);
+            const double byWidth = w / iw;
+            const double byHeight = fullHeight / ih;
+            const double scale = byWidth > byHeight ? byWidth : byHeight;
+            const double dispW = scale * iw;
+            const double dispH = scale * ih;
+            const double offX = (w - dispW) / 2.0;
+            const double offY = (fullHeight - dispH) / 2.0;
+
+            image.Width(dispW);
+            image.Height(dispH);
+            Canvas::SetLeft(image, offX);
+            Canvas::SetTop(image, offY);
+            RectangleGeometry clip;
+            clip.Rect(Rect(0, 0, w, h));
+            canvas.Clip(clip);
+
+            DebugLog(L"fit w=" + std::to_wstring(w) + L" h=" + std::to_wstring(h) +
+                L" img=" + std::to_wstring(dispW) + L"x" + std::to_wstring(dispH) +
+                L" off=" + std::to_wstring(offX) + L"," + std::to_wstring(offY));
+        };
+
+        bitmap.ImageOpened([state, apply](IInspectable const& sender, RoutedEventArgs const&)
         {
             try
             {
                 auto bmp = sender.as<Imaging::BitmapImage>();
-                const double iw = bmp.PixelWidth();
-                const double ih = bmp.PixelHeight();
-                DebugLog(L"image-opened iw=" + std::to_wstring(iw) + L" ih=" + std::to_wstring(ih) +
-                    L" layerW=" + std::to_wstring(layer.ActualWidth()) + L" layerH=" + std::to_wstring(layer.ActualHeight()));
-                if (iw > 0 && ih > 0)
-                {
-                    ApplyDesktopFillViewbox(brush, layer, iw, ih);
-                    layer.Loaded([brush, layer, iw, ih](IInspectable const&, RoutedEventArgs const&)
-                    {
-                        ApplyDesktopFillViewbox(brush, layer, iw, ih);
-                    });
-                    layer.SizeChanged([brush, layer, iw, ih](IInspectable const&, SizeChangedEventArgs const&)
-                    {
-                        ApplyDesktopFillViewbox(brush, layer, iw, ih);
-                    });
-                }
+                state->pixelWidth = bmp.PixelWidth();
+                state->pixelHeight = bmp.PixelHeight();
+                DebugLog(L"image-opened iw=" + std::to_wstring(state->pixelWidth) + L" ih=" + std::to_wstring(state->pixelHeight));
+                apply();
             }
             catch (const winrt::hresult_error& e)
             {
@@ -266,43 +306,8 @@ private:
                 DebugLog(L"image-opened unknown error");
             }
         });
-        layer.Background(brush);
-        layer.Opacity(1);
-    }
-
-    // The fullscreen Start background layer is only screenHeight - taskbarHeight tall, while the
-    // desktop wallpaper uses "Fill" over the full screen. Crop the source with a Viewbox so the
-    // visible start area matches the same part of the desktop wallpaper exactly.
-    static void ApplyDesktopFillViewbox(const ImageBrush& brush, const Border& layer, double iw, double ih)
-    {
-        const double w = layer.ActualWidth();
-        const double h = layer.ActualHeight();
-        const int screenW = GetSystemMetrics(SM_CXSCREEN);
-        const int screenH = GetSystemMetrics(SM_CYSCREEN);
-        if (iw <= 0 || ih <= 0 || w <= 0 || h <= 0 || screenW <= 0 || screenH <= 0)
-            return;
-
-        const double fullHeight = double(screenH) * w / double(screenW);
-        const double byWidth = w / iw;
-        const double byHeight = fullHeight / ih;
-        const double scale = byWidth > byHeight ? byWidth : byHeight;
-        const double dispW = scale * iw;
-        const double dispH = scale * ih;
-        const double offX = (w - dispW) / 2.0;
-        const double offY = (fullHeight - dispH) / 2.0;
-
-        DebugLog(L"viewbox w=" + std::to_wstring(w) + L" h=" + std::to_wstring(h) + L" fullH=" + std::to_wstring(fullHeight) +
-            L" screen=" + std::to_wstring(screenW) + L"x" + std::to_wstring(screenH) +
-            L" scale=" + std::to_wstring(scale) + L" disp=" + std::to_wstring(dispW) + L"x" + std::to_wstring(dispH) +
-            L" off=" + std::to_wstring(offX) + L"," + std::to_wstring(offY));
-
-        brush.Stretch(Stretch::Fill);
-        CompositeTransform transform;
-        transform.ScaleX(dispW / w);
-        transform.ScaleY(dispH / h);
-        transform.TranslateX(offX / w);
-        transform.TranslateY(offY / h);
-        brush.RelativeTransform(transform);
+        layer.Loaded([apply](IInspectable const&, RoutedEventArgs const&) { apply(); });
+        layer.SizeChanged([apply](IInspectable const&, SizeChangedEventArgs const&) { apply(); });
     }
 
     void ApplyRectangleOpacity(const VisualElement& element, const wchar_t* valueName)
