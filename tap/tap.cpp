@@ -248,20 +248,14 @@ private:
         const double dispH = scale * ih;
         const double offX = (w - dispW) / 2.0;
         const double offY = (fullHeight - dispH) / 2.0;
-        double x0 = -offX / dispW;
-        double y0 = -offY / dispH;
-        double vw = w / dispW;
-        double vh = h / dispH;
-        if (x0 < 0) x0 = 0;
-        if (y0 < 0) y0 = 0;
-        if (x0 + vw > 1.0) vw = 1.0 - x0;
-        if (y0 + vh > 1.0) vh = 1.0 - y0;
-        if (vw <= 0 || vh <= 0)
-            return;
 
         brush.Stretch(Stretch::Fill);
-        brush.ViewboxUnits(BrushMappingMode::RelativeToBoundingBox);
-        brush.Viewbox(Rect(x0, y0, vw, vh));
+        CompositeTransform transform;
+        transform.ScaleX(dispW / w);
+        transform.ScaleY(dispH / h);
+        transform.TranslateX(offX / w);
+        transform.TranslateY(offY / h);
+        brush.RelativeTransform(transform);
     }
 
     void ApplyRectangleOpacity(const VisualElement& element, const wchar_t* valueName)
