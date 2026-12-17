@@ -235,7 +235,7 @@ private:
         brush.ImageSource(bitmap);
         brush.Stretch(Stretch::UniformToFill);
         brush.Opacity(1.0);
-        brush.ImageOpened([brush, layer](IInspectable const& sender, RoutedEventArgs const&)
+        bitmap.ImageOpened([brush, layer](IInspectable const& sender, RoutedEventArgs const&)
         {
             try
             {
@@ -257,8 +257,13 @@ private:
                     });
                 }
             }
+            catch (const winrt::hresult_error& e)
+            {
+                DebugLog(std::wstring(L"image-opened error: ") + e.message().c_str());
+            }
             catch (...)
             {
+                DebugLog(L"image-opened unknown error");
             }
         });
         layer.Background(brush);
