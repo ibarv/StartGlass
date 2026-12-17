@@ -204,8 +204,64 @@ private:
         brush.ImageSource(bitmap);
         brush.Stretch(Stretch::UniformToFill);
         brush.Opacity(1.0);
+        brush.ImageOpened([brush, layer](IInspectable const& sender, RoutedEventArgs const&)
+        {
+            try
+            {
+                auto bmp = sender.as<Imaging::BitmapImage>();
+                const double iw = bmp.PixelWidth();
+                const double ih = bmp.PixelHeight();
+                if (iw > 0 && ih > 0)
+                {
+                    ApplyDesktopFillViewbox(brush, layer, iw, ih);
+                    layer.Loaded([brush, layer, iw, ih](IInspectable const&, RoutedEventArgs const&)
+                    {
+                        ApplyDesktopFillViewbox(brush, layer, iw, ih);
+                    });
+                }
+            }
+            catch (...)
+            {
+            }
+        });
         layer.Background(brush);
         layer.Opacity(1);
+    }
+
+    // The fullscreen Start background layer is only screenHeight - taskbarHeight tall, while the
+    // desktop wallpaper uses "Fill" over the full screen. Crop the source with a Viewbox so the
+    // visible start area matches the same part of the desktop wallpaper exactly.
+    static void ApplyDesktopFillViewbox(const ImageBrush& brush, const Border& layer, double iw, double ih)
+    {
+        const double w = layer.ActualWidth();
+        const double h = layer.ActualHeight();
+        const int screenW = GetSystemMetrics(SM_CXSCREEN);
+        const int screenH = GetSystemMetrics(SM_CYSCREEN);
+        if (iw <= 0 || ih <= 0 || w <= 0 || h <= 0 || screenW <= 0 || screenH <= 0)
+            return;
+
+        const double fullHeight = double(screenH) * w / double(screenW);
+        const double byWidth = w / iw;
+        const double byHeight = fullHeight / ih;
+        const double scale = byWidth > byHeight ? byWidth : byHeight;
+        const double dispW = scale * iw;
+        const double dispH = scale * ih;
+        const double offX = (w - dispW) / 2.0;
+        const double offY = (fullHeight - dispH) / 2.0;
+        double x0 = -offX / dispW;
+        double y0 = -offY / dispH;
+        double vw = w / dispW;
+        double vh = h / dispH;
+        if (x0 < 0) x0 = 0;
+        if (y0 < 0) y0 = 0;
+        if (x0 + vw > 1.0) vw = 1.0 - x0;
+        if (y0 + vh > 1.0) vh = 1.0 - y0;
+        if (vw <= 0 || vh <= 0)
+            return;
+
+        brush.Stretch(Stretch::Fill);
+        brush.ViewboxUnits(BrushMappingMode::RelativeToBoundingBox);
+        brush.Viewbox(Rect(x0, y0, vw, vh));
     }
 
     void ApplyRectangleOpacity(const VisualElement& element, const wchar_t* valueName)
